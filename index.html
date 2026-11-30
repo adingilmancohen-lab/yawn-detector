@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yawn Detector</title>
+<style>
+  :root {
+    --bg: #11161c; --panel: #1a222b; --line: #33414e; --fg: #edf2f6; --muted: #a2b1be;
+    --idle: #7fd0ff; --opening: #ffc857; --yawn: #ff5d73;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  .app { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; max-width: 1400px; margin: 0 auto; padding: 16px; }
+  @media (max-width: 860px) { .app { grid-template-columns: minmax(0, 1fr); } }
+  .stage { position: relative; aspect-ratio: 16 / 9; background: #000; border: 4px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+  .stage.flash { border-color: var(--yawn); }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  video { display: none; }
+  .intro { position: relative; z-index: 1; display: grid; gap: 12px; justify-items: center; text-align: center; padding: 20px; max-width: 46ch; }
+  .intro p { margin: 0; color: var(--muted); }
+  .banner { position: absolute; z-index: 2; top: 16px; left: 50%; transform: translateX(-50%); background: var(--yawn); color: #1c0509; font-size: 28px; font-weight: 800; padding: 6px 22px; border-radius: 6px; }
+  button { font: inherit; font-weight: 600; color: #08202e; background: var(--idle); border: 0; border-radius: 6px; padding: 10px 18px; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: wait; }
+  button.quiet { background: transparent; color: var(--fg); border: 1px solid var(--line); padding: 6px 12px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  aside { display: grid; gap: 14px; align-content: start; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: grid; gap: 10px; }
+  .count { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .count b { font-size: 52px; line-height: 1; font-variant-numeric: tabular-nums; }
+  #status { font-weight: 600; min-height: 1.45em; }
+  .label { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .track { position: relative; height: 14px; background: #0d1217; border-radius: 4px; overflow: hidden; }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--idle); }
+  #mark, #movementMark, #gapMark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); }
+  .field { display: grid; gap: 2px; }
+  input[type=range] { width: 100%; accent-color: var(--idle); }
+  .check { display: flex; gap: 8px; align-items: center; }
+  #lamp { width: 110px; height: 110px; border-radius: 50%; margin: 4px auto; transition: background 0.6s ease, box-shadow 0.6s ease; }
+  .sliderBox { position: relative; }
+  .tick { position: absolute; top: 100%; width: 2px; height: 6px; margin-top: 2px; background: var(--fg); opacity: .5; }
+  h2 { margin: 0; font-size: 14px; }
+  ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 170px; overflow: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .error { color: var(--yawn); font-weight: 600; }
+</style>
+</head>
+<body>
+<main class="app">
+  <section class="stage" id="stage">
+    <video id="video" playsinline muted></video>
+    <canvas id="canvas" width="1280" height="720"></canvas>
+    <div class="banner" id="banner" hidden>YAWN!</div>
+    <div class="intro" id="intro">
+      <h1 style="margin:0;font-size:26px">Yawn Detector</h1>
+      <p>Your video stays on this computer. Nothing is recorded or uploaded.</p>
+      <button id="start">Start camera</button>
+      <p id="loading" role="status"></p>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>Room</h2>
+      <label class="field">
+        <span class="label"><span>Asleep</span><span id="awakeValue">Awake 100%</span><span>Awake</span></span>
+        <input id="awake" type="range" min="0" max="100" step="any" value="100">
+      </label>
+      <div id="lamp"></div>
+      <label class="check"><input id="hum" type="checkbox" checked> Play the hum</label>
+      <div>
+        <div class="label"><span>Room movement</span><span id="movementValue">0</span></div>
+        <div class="track"><div class="fill" id="movementFill"></div><div id="movementMark"></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="count"><span>Yawns detected</span><b id="count">0</b></div>
+      <div id="status" role="status">Camera is off</div>
+      <div>
+        <div class="label"><span>Mouth openness</span><span id="jawValue">0.00</span></div>
+        <div class="track"><div class="fill" id="jawFill"></div><div id="mark"></div></div>
+      </div>
+      <div>
+        <div class="label"><span>Lip gap</span><span id="gapValue">0.00</span></div>
+        <div class="track"><div class="fill" id="gapFill"></div><div id="gapMark"></div></div>
+      </div>
+      <div>
+        <div class="label"><span>Time held open</span><span id="holdValue">0.0 s</span></div>
+        <div class="track"><div class="fill" id="holdFill"></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="count"><h2>Tune it</h2><button class="quiet" id="resetTuning">Reset to defaults</button></div>
+      <label class="field">
+        <span class="label"><span>How wide counts as open</span><span id="thresholdValue"></span></span>
+        <div class="sliderBox">
+          <input id="threshold" type="range" min="0.2" max="0.9" step="0.01" value="0.35">
+          <div class="tick" id="thresholdTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>Lip gap that counts as open</span><span id="gapThresholdValue"></span></span>
+        <div class="sliderBox">
+          <input id="gapThreshold" type="range" min="0.05" max="1.0" step="0.01" value="0.30">
+          <div class="tick" id="gapThresholdTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>Seconds it must stay open</span><span id="holdSecondsValue"></span></span>
+        <div class="sliderBox">
+          <input id="holdSeconds" type="range" min="0.5" max="5" step="0.05" value="0.75">
+          <div class="tick" id="holdSecondsTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>How much each yawn lowers it</span><span id="yawnStepValue"></span></span>
+        <div class="sliderBox">
+          <input id="yawnStep" type="range" min="1" max="30" step="1" value="8">
+          <div class="tick" id="yawnStepTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>Movement needed to count</span><span id="moveThresholdValue"></span></span>
+        <div class="sliderBox">
+          <input id="moveThreshold" type="range" min="0" max="100" step="1" value="20">
+          <div class="tick" id="moveThresholdTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>How fast movement raises it</span><span id="moveRateValue"></span></span>
+        <div class="sliderBox">
+          <input id="moveRate" type="range" min="0.05" max="1" step="0.05" value="0.2">
+          <div class="tick" id="moveRateTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>Seconds hand must cover mouth</span><span id="coverSecondsValue"></span></span>
+        <div class="sliderBox">
+          <input id="coverSeconds" type="range" min="0.3" max="4" step="0.05" value="1">
+          <div class="tick" id="coverSecondsTick"></div>
+        </div>
+      </label>
+      <label class="check"><input id="ignoreSmile" type="checkbox" checked> Ignore big smiles and laughs</label>
+      <label class="check"><input id="beep" type="checkbox" checked> Beep on each yawn</label>
+      <label class="check"><input id="showZoom" type="checkbox"> Show zoom boxes</label>
+    </div>
+
+    <div class="card">
+      <div class="count"><h2>Log</h2><button class="quiet" id="reset">Reset</button></div>
+      <ol id="log"><li id="empty">No yawns yet</li></ol>
+    </div>
+  </aside>
+</main>
+
+<script type="module">
+const VERSION = "0.10.14";
+const BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`;
+const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const GRACE_MS = 350;       // A brief flicker below the line doesn't cancel a yawn.
+const FORGET_FACE_MS = 1000;
+const SMILE_LIMIT = 0.6;
+const MOVE_COLOR = "#7ee08a";
+const MOVEMENT_FULL = 4; // smoothed movement energy that counts as a "full" 100% meter
+const COVER_DISTANCE = 0.5; // how close a pose hand point must get to the mouth before we bother running the hand tracker
+const YAWN_MERGE_MS = 3000;  // a second yawn trigger this soon after the last one doesn't count again
+const COLORS = { idle: "#7fd0ff", opening: "#ffc857", yawn: "#ff5d73" };
+const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 8, moveThreshold: 20, moveRate: 0.2, coverSeconds: 1, gapThreshold: 0.30 };
+const CROP_SIZE = 256; // size of the square crop we zoom in on each head with
+
+const $ = (id) => document.getElementById(id);
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+const video = $("video");
+const canvas = $("canvas");
+const ctx = canvas.getContext("2d");
+// Reusable offscreen canvas for drawing a zoomed-in crop of one person's head
+// before running face detection on just that crop.
+const cropCanvas = document.createElement("canvas");
+cropCanvas.width = CROP_SIZE;
+cropCanvas.height = CROP_SIZE;
+const cropCtx = cropCanvas.getContext("2d");
+
+let landmarker, cropLandmarker, lips, audio, masterGain, flashTimer;
+let poseLandmarker, poseConnections, handLandmarker;
+let tracks = [];
+let nextId = 1;
+let bodyTracks = [];
+let nextBodyId = 1;
+let total = 0;
+let energy = 0;
+let lastMoveAt = performance.now();
+let lastYawnAt = -Infinity;
+let lastVideoTime = -1;
+let awakeTarget = Number($("awake").value);
+let lastEase = performance.now();
+
+function isDefault(value, defaultValue) {
+  return Math.abs(value - defaultValue) < 0.001;
+}
+function showSettings() {
+  const threshold = Number($("threshold").value);
+  const holdSeconds = Number($("holdSeconds").value);
+  const yawnStep = Number($("yawnStep").value);
+  const moveThreshold = Number($("moveThreshold").value);
+  const moveRate = Number($("moveRate").value);
+  const coverSeconds = Number($("coverSeconds").value);
+  const gapThreshold = Number($("gapThreshold").value);
+  $("thresholdValue").textContent = threshold.toFixed(2) + (isDefault(threshold, DEFAULTS.threshold) ? " (default)" : "");
+  $("holdSecondsValue").textContent = `${holdSeconds.toFixed(2)} s` + (isDefault(holdSeconds, DEFAULTS.holdSeconds) ? " (default)" : "");
+  $("yawnStepValue").textContent = yawnStep + (isDefault(yawnStep, DEFAULTS.yawnStep) ? " (default)" : "");
+  $("moveThresholdValue").textContent = moveThreshold + (isDefault(moveThreshold, DEFAULTS.moveThreshold) ? " (default)" : "");
+  $("moveRateValue").textContent = moveRate.toFixed(2) + (isDefault(moveRate, DEFAULTS.moveRate) ? " (default)" : "");
+  $("coverSecondsValue").textContent = `${coverSeconds.toFixed(2)} s` + (isDefault(coverSeconds, DEFAULTS.coverSeconds) ? " (default)" : "");
+  $("gapThresholdValue").textContent = gapThreshold.toFixed(2) + (isDefault(gapThreshold, DEFAULTS.gapThreshold) ? " (default)" : "");
+  $("mark").style.left = `${$("threshold").value * 100}%`;
+  $("gapMark").style.left = `${$("gapThreshold").value * 100}%`;
+  $("movementMark").style.left = `${moveThreshold}%`;
+}
+$("threshold").addEventListener("input", showSettings);
+$("holdSeconds").addEventListener("input", showSettings);
+$("yawnStep").addEventListener("input", showSettings);
+$("moveThreshold").addEventListener("input", showSettings);
+$("moveRate").addEventListener("input", showSettings);
+$("coverSeconds").addEventListener("input", showSettings);
+$("gapThreshold").addEventListener("input", showSettings);
+showSettings();
+
+// Places the small tick under a slider at its default value, once.
+function setTick(id, defaultValue) {
+  const input = $(id);
+  const pct = (defaultValue - Number(input.min)) / (Number(input.max) - Number(input.min)) * 100;
+  $(`${id}Tick`).style.left = `${pct}%`;
+}
+setTick("threshold", DEFAULTS.threshold);
+setTick("holdSeconds", DEFAULTS.holdSeconds);
+setTick("yawnStep", DEFAULTS.yawnStep);
+setTick("moveThreshold", DEFAULTS.moveThreshold);
+setTick("moveRate", DEFAULTS.moveRate);
+setTick("coverSeconds", DEFAULTS.coverSeconds);
+setTick("gapThreshold", DEFAULTS.gapThreshold);
+
+$("resetTuning").addEventListener("click", () => {
+  $("threshold").value = DEFAULTS.threshold;
+  $("holdSeconds").value = DEFAULTS.holdSeconds;
+  $("yawnStep").value = DEFAULTS.yawnStep;
+  $("moveThreshold").value = DEFAULTS.moveThreshold;
+  $("moveRate").value = DEFAULTS.moveRate;
+  $("coverSeconds").value = DEFAULTS.coverSeconds;
+  $("gapThreshold").value = DEFAULTS.gapThreshold;
+  showSettings();
+});
+
+// Sets up the AudioContext and the hum oscillators once, and resumes it
+// (browsers need a click before they'll play audio).
+function ensureAudio() {
+  if (!audio) {
+    audio = new AudioContext();
+    masterGain = audio.createGain();
+    masterGain.gain.value = 0.003;
+    masterGain.connect(audio.destination);
+    [[110, 0.5], [165, 0.3], [220, 0.2]].forEach(([freq, level]) => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.frequency.value = freq;
+      gain.gain.value = level;
+      osc.connect(gain).connect(masterGain);
+      osc.start();
+    });
+    const lfo = audio.createOscillator();
+    const lfoGain = audio.createGain();
+    lfo.frequency.value = 0.15; // very slow wobble
+    lfoGain.gain.value = 0.01;
+    lfo.connect(lfoGain).connect(masterGain.gain);
+    lfo.start();
+    applyAwake(Number($("awake").value));
+  }
+  audio.resume();
+}
+
+// Updates the readout, the lamp, and (if the hum has started) its volume.
+function applyAwake(level) {
+  $("awakeValue").textContent = `Awake ${Math.round(level)}%`;
+  const t = level / 100;
+  // Color stops: asleep = dim deep red, halfway = warm orange, awake = warm white.
+  const red = [120, 6, 4], orange = [255, 110, 40], white = [255, 244, 214];
+  const [from, to, k] = t < 0.5 ? [red, orange, t * 2] : [orange, white, (t - 0.5) * 2];
+  const mix = from.map((v, i) => Math.round(v + (to[i] - v) * k));
+  const lamp = $("lamp");
+  lamp.style.background = `rgb(${mix.join(",")})`;
+  const glowSize = 15 + 45 * t;
+  const glowOpacity = 0.35 + 0.35 * t;
+  lamp.style.boxShadow = `0 0 ${glowSize}px ${glowSize / 2}px rgba(${mix.join(",")}, ${glowOpacity})`;
+  if (masterGain) {
+    const volume = $("hum").checked ? 0.003 + (0.08 - 0.003) * t * t : 0;
+    masterGain.gain.setTargetAtTime(volume, audio.currentTime, 0.3);
+  }
+}
+// Glides the awake slider toward awakeTarget a few points per frame, so
+// yawns and movement feel smooth instead of snapping. Runs even without the camera.
+function easeAwake(now) {
+  requestAnimationFrame(easeAwake);
+  const dt = Math.min((now - lastEase) / 1000, 0.1);
+  lastEase = now;
+  const current = Number($("awake").value);
+  if (Math.abs(awakeTarget - current) < 0.05) return;
+  const maxStep = 20 * dt; // points per second
+  const diff = awakeTarget - current;
+  const next = current + Math.sign(diff) * Math.min(Math.abs(diff), maxStep);
+  $("awake").value = next;
+  applyAwake(next);
+}
+requestAnimationFrame(easeAwake);
+
+$("awake").addEventListener("input", () => {
+  ensureAudio();
+  awakeTarget = Number($("awake").value);
+  applyAwake(awakeTarget);
+});
+$("hum").addEventListener("change", () => {
+  ensureAudio();
+  applyAwake(Number($("awake").value));
+});
+applyAwake(Number($("awake").value));
+
+$("reset").addEventListener("click", () => {
+  total = 0;
+  $("count").textContent = "0";
+  $("log").innerHTML = '<li id="empty">No yawns yet</li>';
+});
+
+$("start").addEventListener("click", async () => {
+  $("start").disabled = true;
+  ensureAudio();
+  try {
+    $("loading").textContent = "Loading the face tracker. The first time can take a few seconds.";
+    const { FaceLandmarker, PoseLandmarker, HandLandmarker, FilesetResolver } = await import(`${BASE}/vision_bundle.mjs`);
+    const files = await FilesetResolver.forVisionTasks(`${BASE}/wasm`);
+    const options = (delegate) => ({
+      baseOptions: { modelAssetPath: MODEL, delegate },
+      runningMode: "VIDEO",
+      numFaces: 4,
+      outputFaceBlendshapes: true,
+    });
+    try {
+      landmarker = await FaceLandmarker.createFromOptions(files, options("GPU"));
+    } catch {
+      landmarker = await FaceLandmarker.createFromOptions(files, options("CPU"));
+    }
+    lips = FaceLandmarker.FACE_LANDMARKS_LIPS;
+
+    try {
+      // A second face tracker, in IMAGE mode, so we can run it on a zoomed-in
+      // crop of each person. VIDEO mode expects one continuous stream, which
+      // crops of different people (and different timestamps) would break.
+      const cropOptions = (delegate) => ({
+        baseOptions: { modelAssetPath: MODEL, delegate },
+        runningMode: "IMAGE",
+        numFaces: 1,
+        outputFaceBlendshapes: true,
+      });
+      try {
+        cropLandmarker = await FaceLandmarker.createFromOptions(files, cropOptions("GPU"));
+      } catch {
+        cropLandmarker = await FaceLandmarker.createFromOptions(files, cropOptions("CPU"));
+      }
+    } catch (err) {
+      console.error(err);
+      // No zoom-in path available; full-frame face detection still works.
+    }
+
+    try {
+      $("loading").textContent = "Loading the body tracker.";
+      const poseOptions = (delegate) => ({
+        baseOptions: { modelAssetPath: POSE_MODEL, delegate },
+        runningMode: "VIDEO",
+        numPoses: 4,
+      });
+      try {
+        poseLandmarker = await PoseLandmarker.createFromOptions(files, poseOptions("GPU"));
+      } catch {
+        poseLandmarker = await PoseLandmarker.createFromOptions(files, poseOptions("CPU"));
+      }
+      poseConnections = PoseLandmarker.POSE_CONNECTIONS;
+    } catch (err) {
+      console.error(err);
+      $("loading").textContent = "Movement and hand-over-mouth tracking couldn't load. Yawn detection will still work.";
+    }
+
+    try {
+      $("loading").textContent = "Loading the hand tracker.";
+      const handOptions = (delegate) => ({
+        baseOptions: { modelAssetPath: HAND_MODEL, delegate },
+        runningMode: "VIDEO",
+        numHands: 4,
+      });
+      try {
+        handLandmarker = await HandLandmarker.createFromOptions(files, handOptions("GPU"));
+      } catch {
+        handLandmarker = await HandLandmarker.createFromOptions(files, handOptions("CPU"));
+      }
+    } catch (err) {
+      console.error(err);
+      $("loading").textContent = "Hand-over-mouth detection couldn't load. Everything else still works.";
+    }
+  } catch (err) {
+    console.error(err);
+    return fail("The face tracker couldn't load. Check your internet connection, then refresh this page.");
+  }
+  try {
+    $("loading").textContent = "Waiting for camera permission.";
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
+      audio: false,
+    });
+    await video.play();
+  } catch (err) {
+    console.error(err);
+    return fail("The camera didn't start. Allow camera access for this page, close other apps using it, then refresh.");
+  }
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  $("intro").hidden = true;
+  $("intro").style.display = "none";
+  requestAnimationFrame(loop);
+});
+
+function fail(message) {
+  $("loading").textContent = message;
+  $("loading").className = "error";
+  $("start").disabled = false;
+}
+
+function score(categories, name) {
+  return categories.find((c) => c.categoryName === name)?.score ?? 0;
+}
+
+// A geometric backup for jaw-open, for when the camera is too far or angled
+// for the blendshape score to pick up a yawn. Landmark 10/1 is a vertical
+// face measurement (forehead top to nose tip) that stays put when the mouth
+// opens or the head turns left/right, so it works as a steady "ruler".
+function mouthGap(points, vw, vh) {
+  const px = (p) => ({ x: p.x * vw, y: p.y * vh });
+  const upperLip = px(points[13]), lowerLip = px(points[14]);
+  const forehead = px(points[10]), nose = px(points[1]);
+  const mouthDist = Math.hypot(upperLip.x - lowerLip.x, upperLip.y - lowerLip.y);
+  const faceDist = Math.hypot(forehead.x - nose.x, forehead.y - nose.y);
+  return faceDist > 0 ? mouthDist / faceDist : 0;
+}
+
+// Keeps each person's yawn timer separate by following their nose between frames.
+function matchTrack(nose, used, now) {
+  let best = null;
+  let bestDistance = 0.2;
+  for (const t of tracks) {
+    if (used.has(t)) continue;
+    const d = Math.hypot(t.x - nose.x, t.y - nose.y);
+    if (d < bestDistance) { best = t; bestDistance = d; }
+  }
+  if (!best) {
+    best = { id: nextId++, start: null, lastOpen: 0, fired: false, entry: null, firedAt: 0 };
+    tracks.push(best);
+  }
+  best.x = nose.x;
+  best.y = nose.y;
+  best.seen = now;
+  used.add(best);
+  return best;
+}
+
+function endYawn(t, now) {
+  if (t.fired && t.entry) {
+    t.entry.textContent += `, mouth open ${((t.lastOpen - t.start) / 1000).toFixed(1)} s`;
+  }
+  t.start = null;
+  t.fired = false;
+  t.entry = null;
+}
+
+function updateTrack(t, jaw, gap, smile, now) {
+  const smiling = $("ignoreSmile").checked && smile >= SMILE_LIMIT;
+  const threshold = Number($("threshold").value);
+  const gapThreshold = Number($("gapThreshold").value);
+  const open = (jaw >= threshold || gap >= gapThreshold) && !smiling;
+  if (open) {
+    if (t.start === null) t.start = now;
+    t.lastOpen = now;
+  } else if (t.start !== null && now - t.lastOpen > GRACE_MS) {
+    endYawn(t, now);
+  }
+  t.held = t.start === null ? 0 : t.lastOpen - t.start;
+  t.smiling = smiling && (jaw >= threshold || gap >= gapThreshold);
+  if (t.start !== null && !t.fired && t.held >= Number($("holdSeconds").value) * 1000) {
+    t.fired = true;
+    t.entry = tryYawn(`face ${t.id}`, now);
+  }
+  t.state = t.fired ? "yawn" : t.start !== null ? "opening" : "idle";
+}
+
+// Skips counting a yawn that's too close after the last one, so a cover-the-mouth
+// yawn and a wide-open-mouth yawn from the same person don't both get counted.
+function tryYawn(label, now) {
+  if (now - lastYawnAt < YAWN_MERGE_MS) return null;
+  lastYawnAt = now;
+  return recordYawn(label);
+}
+
+function recordYawn(label) {
+  total += 1;
+  $("count").textContent = total;
+  awakeTarget = clamp(awakeTarget - Number($("yawnStep").value), 0, 100);
+  $("empty")?.remove();
+  const li = document.createElement("li");
+  li.textContent = `#${total} at ${new Date().toLocaleTimeString()}, ${label}`;
+  $("log").prepend(li);
+  $("stage").classList.add("flash");
+  $("banner").hidden = false;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    $("stage").classList.remove("flash");
+    $("banner").hidden = true;
+  }, 1200);
+  if ($("beep").checked && audio) {
+    audio.resume();
+    const tone = audio.createOscillator();
+    const gain = audio.createGain();
+    tone.frequency.value = 520;
+    gain.gain.setValueAtTime(0.15, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
+    tone.connect(gain).connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.25);
+  }
+  return li;
+}
+
+function drawFace(points, t, jaw, gap) {
+  const w = canvas.width;
+  const h = canvas.height;
+  const color = COLORS[t.state];
+  const X = (p) => (1 - p.x) * w;   // Mirrored so the view behaves like a mirror.
+  const Y = (p) => p.y * h;
+  const xs = points.map(X);
+  const ys = points.map(Y);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  const unit = w / 1280;
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3 * unit;
+  ctx.strokeRect(left, top, Math.max(...xs) - left, Math.max(...ys) - top);
+  ctx.beginPath();
+  for (const { start, end } of lips) {
+    ctx.moveTo(X(points[start]), Y(points[start]));
+    ctx.lineTo(X(points[end]), Y(points[end]));
+  }
+  ctx.stroke();
+
+  const text = `Face ${t.id}  jaw ${jaw.toFixed(2)}  gap ${gap.toFixed(2)}`;
+  ctx.font = `600 ${22 * unit}px system-ui, sans-serif`;
+  const labelHeight = 32 * unit;
+  const labelTop = Math.max(0, top - labelHeight);
+  ctx.fillStyle = color;
+  ctx.fillRect(left, labelTop, ctx.measureText(text).width + 16 * unit, labelHeight);
+  ctx.fillStyle = "#0b1015";
+  ctx.fillText(text, left + 8 * unit, labelTop + 23 * unit);
+}
+
+function showReadout(lead) {
+  if (!lead) {
+    $("status").textContent = "Looking for a face";
+    $("jawValue").textContent = "0.00";
+    $("jawFill").style.width = "0%";
+    $("gapValue").textContent = "0.00";
+    $("gapFill").style.width = "0%";
+    $("holdValue").textContent = "0.0 s";
+    $("holdFill").style.width = "0%";
+    return;
+  }
+  const { track: t, jaw, gap } = lead;
+  const needed = Number($("holdSeconds").value) * 1000;
+  const color = COLORS[t.state];
+  $("jawValue").textContent = jaw.toFixed(2);
+  $("jawFill").style.width = `${Math.min(jaw, 1) * 100}%`;
+  $("jawFill").style.background = color;
+  $("gapValue").textContent = gap.toFixed(2);
+  $("gapFill").style.width = `${Math.min(gap, 1) * 100}%`;
+  $("gapFill").style.background = color;
+  $("holdValue").textContent = `${(t.held / 1000).toFixed(1)} s`;
+  $("holdFill").style.width = `${Math.min(t.held / needed, 1) * 100}%`;
+  $("holdFill").style.background = color;
+  $("status").textContent =
+    t.state === "yawn" ? "Yawn detected" :
+    t.state === "opening" ? "Mouth open, keep holding" :
+    t.smiling ? "Big smile, not counted" : "Face found, mouth closed";
+}
+
+// Keeps each person's movement and cover state separate, matched by shoulder midpoint
+// (works for seated or upper-body-only people, unlike matching by hips).
+function matchBodyTrack(shoulder, used, now) {
+  let best = null;
+  let bestDistance = 0.2;
+  for (const t of bodyTracks) {
+    if (used.has(t)) continue;
+    const d = Math.hypot(t.x - shoulder.x, t.y - shoulder.y);
+    if (d < bestDistance) { best = t; bestDistance = d; }
+  }
+  if (!best) {
+    best = { id: nextBodyId++, speed: 0, coverStart: null, coverLast: 0, coverFired: false, covered: false };
+    bodyTracks.push(best);
+  }
+  best.x = shoulder.x;
+  best.y = shoulder.y;
+  best.seen = now;
+  used.add(best);
+  return best;
+}
+
+// Measures how much one person is moving, as an average of a handful of
+// landmarks' positions changing between frames, scaled by their shoulder width.
+function updateMovement(t, points, now) {
+  const POINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+  const shoulderL = points[11], shoulderR = points[12];
+  const scale = Math.hypot(shoulderL.x - shoulderR.x, shoulderL.y - shoulderR.y);
+  const shouldersOk = (shoulderL.visibility ?? 1) >= 0.5 && (shoulderR.visibility ?? 1) >= 0.5 && scale >= 0.02;
+  const curr = POINTS.map((i) => ({ x: points[i].x, y: points[i].y, v: points[i].visibility ?? 1 }));
+  const dt = t.prevTime ? (now - t.prevTime) / 1000 : Infinity;
+
+  t.speed = 0;
+  if (shouldersOk && t.prev && dt <= 0.25) {
+    const diffs = [];
+    for (let i = 0; i < curr.length; i++) {
+      if (curr[i].v >= 0.5 && t.prev[i].v >= 0.5) {
+        diffs.push(Math.hypot(curr[i].x - t.prev[i].x, curr[i].y - t.prev[i].y) / scale);
+      }
+    }
+    if (diffs.length >= 3) {
+      const mean = diffs.reduce((a, b) => a + b, 0) / diffs.length;
+      t.speed = Math.min(mean / dt, 5); // capped so a brief tracker mix-up doesn't spike the meter
+    }
+  }
+  t.prev = curr;
+  t.prevTime = now;
+}
+
+// Updates the "Room movement" readout and bar.
+function showMovement(scoreValue) {
+  $("movementValue").textContent = Math.round(scoreValue);
+  $("movementFill").style.width = `${scoreValue}%`;
+  $("movementFill").style.background = scoreValue > Number($("moveThreshold").value) ? MOVE_COLOR : COLORS.idle;
+}
+
+// Quick pre-filter using the pose model's own (rough) hand points, so we only
+// bother running the slower, more accurate hand tracker when something's close.
+function handNearMouth(points) {
+  const shoulderL = points[11], shoulderR = points[12];
+  const shouldersOk = (shoulderL.visibility ?? 1) >= 0.5 && (shoulderR.visibility ?? 1) >= 0.5;
+  const mouth = { x: (points[9].x + points[10].x) / 2, y: (points[9].y + points[10].y) / 2 };
+  const scale = Math.hypot(shoulderL.x - shoulderR.x, shoulderL.y - shoulderR.y);
+  const handPoints = [15, 17, 19, 21, 16, 18, 20, 22].map((i) => points[i]);
+  const near = shouldersOk && handPoints.some((p) =>
+    (p.visibility ?? 1) >= 0.5 && Math.hypot(p.x - mouth.x, p.y - mouth.y) <= COVER_DISTANCE * scale);
+  return { near, mouth, scale };
+}
+
+// Smallest polygon wrapping a set of 2D points (monotone chain), and a plain
+// ray-casting test for whether a point sits inside a polygon.
+function convexHull(points) {
+  const pts = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const build = (list) => {
+    const hull = [];
+    for (const p of list) {
+      while (hull.length >= 2 && cross(hull[hull.length - 2], hull[hull.length - 1], p) <= 0) hull.pop();
+      hull.push(p);
+    }
+    return hull;
+  };
+  const lower = build(pts);
+  const upper = build(pts.slice().reverse());
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+function pointInPolygon(pt, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > pt.y) !== (b.y > pt.y) && pt.x < (b.x - a.x) * (pt.y - a.y) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+// Watches one person's mouth against the real hand tracker's finger shapes, so a
+// cover only counts when a hand's actual outline overlaps the mouth, not just gets close.
+function updateCover(t, points, near, mouth, scale, hands, now) {
+  const cornerA = points[9], cornerB = points[10];
+  let coveringHull = null;
+  for (const hand of hands) {
+    const hull = convexHull(hand);
+    if (pointInPolygon(mouth, hull) && (pointInPolygon(cornerA, hull) || pointInPolygon(cornerB, hull))) {
+      coveringHull = hull;
+      break;
+    }
+  }
+  const covered = near && coveringHull !== null;
+
+  t.covered = covered;
+  t.coverMouth = mouth;
+  t.coverScale = scale;
+  t.coverHull = coveringHull || (near ? nearestHand(hands, mouth) : null);
+
+  if (covered) {
+    t.coverStart ??= now;
+    t.coverLast = now;
+  } else if (now - t.coverLast > GRACE_MS) {
+    t.coverStart = null;
+    t.coverFired = false;
+  }
+  if (t.coverStart !== null && !t.coverFired && now - t.coverStart >= Number($("coverSeconds").value) * 1000) {
+    t.coverFired = true;
+    tryYawn(`person ${t.id}, hand over mouth`, now);
+  }
+}
+
+// Picks whichever detected hand is closest to a person's mouth, so we have
+// something to draw even when that hand isn't actually covering yet.
+function nearestHand(hands, mouth) {
+  let best = null, bestDistance = Infinity;
+  for (const hand of hands) {
+    const cx = hand.reduce((s, p) => s + p.x, 0) / hand.length;
+    const cy = hand.reduce((s, p) => s + p.y, 0) / hand.length;
+    const d = Math.hypot(cx - mouth.x, cy - mouth.y);
+    if (d < bestDistance) { bestDistance = d; best = hand; }
+  }
+  return best ? convexHull(best) : null;
+}
+
+function drawBody(points, t, now) {
+  const w = canvas.width;
+  const h = canvas.height;
+  const moving = (t.speed / MOVEMENT_FULL) * 100 > Number($("moveThreshold").value);
+  const color = moving ? MOVE_COLOR : COLORS.idle;
+  const X = (p) => (1 - p.x) * w;   // Mirrored so the view behaves like a mirror.
+  const Y = (p) => p.y * h;
+  const unit = w / 1280;
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3 * unit;
+  ctx.beginPath();
+  for (const { start, end } of poseConnections) {
+    const a = points[start], b = points[end];
+    if ((a.visibility ?? 1) < 0.3 || (b.visibility ?? 1) < 0.3) continue;
+    ctx.moveTo(X(a), Y(a));
+    ctx.lineTo(X(b), Y(b));
+  }
+  ctx.stroke();
+
+  if (t.coverHull) {
+    ctx.strokeStyle = COLORS.opening;
+    ctx.lineWidth = 3 * unit;
+    ctx.beginPath();
+    t.coverHull.forEach((p, i) => (i === 0 ? ctx.moveTo(X(p), Y(p)) : ctx.lineTo(X(p), Y(p))));
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  if (t.covered && !t.coverFired) {
+    const text = "Mouth covered ✓";
+    ctx.font = `600 ${22 * unit}px system-ui, sans-serif`;
+    const labelHeight = 32 * unit;
+    const x = Math.max(0, X(t.coverMouth) - 20 * unit);
+    const y = Math.max(0, Y(t.coverMouth) - 40 * unit);
+    ctx.fillStyle = COLORS.opening;
+    ctx.fillRect(x, y, ctx.measureText(text).width + 16 * unit, labelHeight);
+    ctx.fillStyle = "#0b1015";
+    ctx.fillText(text, x + 8 * unit, y + 23 * unit);
+  }
+
+  if (t.coverFired) {
+    const cx = X(t.coverMouth);
+    const cy = Y(t.coverMouth);
+    const radius = COVER_DISTANCE * t.coverScale * w;
+    ctx.strokeStyle = COLORS.yawn;
+    ctx.lineWidth = 3 * unit;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    const text = "Covered yawn";
+    ctx.font = `600 ${22 * unit}px system-ui, sans-serif`;
+    const labelHeight = 32 * unit;
+    const x = Math.max(0, cx - radius);
+    const y = Math.max(0, cy - radius - labelHeight);
+    ctx.fillStyle = COLORS.yawn;
+    ctx.fillRect(x, y, ctx.measureText(text).width + 16 * unit, labelHeight);
+    ctx.fillStyle = "#0b1015";
+    ctx.fillText(text, x + 8 * unit, y + 23 * unit);
+  }
+}
+
+function trackBodies(result, now) {
+  const dt = Math.min((now - lastMoveAt) / 1000, 0.25);
+  lastMoveAt = now;
+
+  const used = new Set();
+  let totalSpeed = 0;
+  const people = result.landmarks.map((points) => {
+    const shoulderL = points[11], shoulderR = points[12];
+    const shoulder = { x: (shoulderL.x + shoulderR.x) / 2, y: (shoulderL.y + shoulderR.y) / 2 };
+    const track = matchBodyTrack(shoulder, used, now);
+    updateMovement(track, points, now);
+    totalSpeed += track.speed;
+    return { points, track, ...handNearMouth(points) };
+  });
+
+  // Only run the hand tracker when someone's pose-estimated hand is actually close.
+  const anyNear = people.some((p) => p.near);
+  const hands = (anyNear && handLandmarker) ? handLandmarker.detectForVideo(video, now).landmarks : [];
+
+  people.forEach(({ points, track, near, mouth, scale }) => {
+    updateCover(track, points, near, mouth, scale, hands, now);
+    drawBody(points, track, now);
+  });
+  bodyTracks = bodyTracks.filter((t) => now - t.seen <= FORGET_FACE_MS);
+
+  energy += (totalSpeed - energy) * (1 - Math.exp(-dt / 0.6));
+  const movementScore = Math.min(energy / MOVEMENT_FULL, 1) * 100;
+  showMovement(movementScore);
+
+  const moveThreshold = Number($("moveThreshold").value);
+  if (movementScore > moveThreshold) {
+    awakeTarget = clamp(awakeTarget + (movementScore - moveThreshold) * Number($("moveRate").value) * dt, 0, 100);
+  }
+}
+
+// Roughly where one person's head is, from the body tracker's face points
+// (0-10), so we can crop in on them before running face detection. Returns
+// pixel coordinates, or null if the pose tracker can't see any face points.
+function headBox(points, vw, vh) {
+  const FACE_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const visible = FACE_IDX.map((i) => points[i]).filter((p) => (p.visibility ?? 1) >= 0.5);
+  if (!visible.length) return null;
+  const cx = (visible.reduce((s, p) => s + p.x, 0) / visible.length) * vw;
+  const cy = (visible.reduce((s, p) => s + p.y, 0) / visible.length) * vh;
+
+  const earL = points[7], earR = points[8];
+  const shoulderL = points[11], shoulderR = points[12];
+  let size;
+  if ((earL.visibility ?? 1) >= 0.5 && (earR.visibility ?? 1) >= 0.5) {
+    size = 2.5 * Math.hypot((earL.x - earR.x) * vw, (earL.y - earR.y) * vh);
+  } else if ((shoulderL.visibility ?? 1) >= 0.5 && (shoulderR.visibility ?? 1) >= 0.5) {
+    size = 1.2 * Math.hypot((shoulderL.x - shoulderR.x) * vw, (shoulderL.y - shoulderR.y) * vh);
+  } else {
+    size = 96;
+  }
+  size = Math.min(Math.max(size, 96), vw, vh); // square, and shrunk to fit the frame
+  return {
+    x: clamp(cx - size / 2, 0, vw - size),
+    y: clamp(cy - size / 2, 0, vh - size),
+    size,
+  };
+}
+
+// Draws each head box as a dashed outline, mirrored like everything else.
+function drawZoomBoxes(boxes) {
+  const w = canvas.width;
+  const unit = w / 1280;
+  ctx.save();
+  ctx.setLineDash([6 * unit, 6 * unit]);
+  ctx.strokeStyle = COLORS.idle;
+  ctx.lineWidth = 2 * unit;
+  boxes.forEach((box) => ctx.strokeRect(w - (box.x + box.size), box.y, box.size, box.size));
+  ctx.restore();
+}
+
+function loop() {
+  requestAnimationFrame(loop);
+  if (video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+
+  const now = performance.now();
+  const vw = video.videoWidth, vh = video.videoHeight;
+
+  // Pose runs first each frame; the head boxes below, and the movement/hand
+  // stuff later on, all reuse this same result instead of detecting twice.
+  const poseResult = poseLandmarker ? poseLandmarker.detectForVideo(video, now) : null;
+  const headBoxes = poseResult ? poseResult.landmarks.map((points) => headBox(points, vw, vh)).filter(Boolean) : [];
+
+  // If we have usable head boxes, zoom in on each one and detect faces on the
+  // crop (full size, so a distant face isn't just a handful of pixels).
+  // Otherwise, fall back to the plain full-frame detector.
+  let faces;
+  if (cropLandmarker && headBoxes.length) {
+    faces = headBoxes.map((box) => {
+      cropCtx.drawImage(video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
+      const result = cropLandmarker.detect(cropCanvas);
+      const points = result.faceLandmarks[0];
+      if (!points) return null;
+      const mapped = points.map((p) => ({
+        x: (box.x + p.x * box.size) / vw,
+        y: (box.y + p.y * box.size) / vh,
+        z: p.z,
+      }));
+      return { points: mapped, categories: result.faceBlendshapes[0]?.categories ?? [] };
+    }).filter(Boolean);
+  } else {
+    const result = landmarker.detectForVideo(video, now);
+    faces = result.faceLandmarks.map((points, i) => ({
+      points,
+      categories: result.faceBlendshapes[i]?.categories ?? [],
+    }));
+  }
+
+  ctx.save();
+  ctx.translate(canvas.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  ctx.restore();
+
+  const used = new Set();
+  let lead = null;
+  faces.forEach(({ points, categories }) => {
+    const jaw = score(categories, "jawOpen");
+    const gap = mouthGap(points, vw, vh);
+    const smile = (score(categories, "mouthSmileLeft") + score(categories, "mouthSmileRight")) / 2;
+    const track = matchTrack(points[1], used, now);
+    updateTrack(track, jaw, gap, smile, now);
+    drawFace(points, track, jaw, gap);
+    const leadScore = Math.max(jaw / Number($("threshold").value), gap / Number($("gapThreshold").value));
+    if (!lead || leadScore > lead.score) lead = { track, jaw, gap, score: leadScore };
+  });
+
+  tracks = tracks.filter((t) => {
+    if (now - t.seen <= FORGET_FACE_MS) return true;
+    endYawn(t, now);
+    return false;
+  });
+  showReadout(lead);
+
+  if (poseResult) {
+    trackBodies(poseResult, now);
+  }
+  if ($("showZoom").checked) {
+    drawZoomBoxes(headBoxes);
+  }
+}
+</script>
+</body>
+</html>
