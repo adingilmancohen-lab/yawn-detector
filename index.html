@@ -94,6 +94,14 @@
     <div class="card">
       <div class="count"><h2>Tune it</h2><button class="quiet" id="resetTuning">Reset to defaults</button></div>
       <label class="field">
+        <span class="label"><span>Camera quality</span></span>
+        <select id="camQuality">
+          <option value="1080" selected>1080p (default)</option>
+          <option value="720">720p</option>
+        </select>
+      </label>
+      <div class="label" id="camSize"></div>
+      <label class="field">
         <span class="label"><span>How wide counts as open</span><span id="thresholdValue"></span></span>
         <div class="sliderBox">
           <input id="threshold" type="range" min="0.2" max="0.9" step="0.01" value="0.35">
@@ -101,9 +109,9 @@
         </div>
       </label>
       <label class="field">
-        <span class="label"><span>Lip gap that counts as open</span><span id="gapThresholdValue"></span></span>
+        <span class="label"><span>Lip gap above their normal</span><span id="gapThresholdValue"></span></span>
         <div class="sliderBox">
-          <input id="gapThreshold" type="range" min="0.05" max="1.0" step="0.01" value="0.30">
+          <input id="gapThreshold" type="range" min="0.05" max="1.0" step="0.01" value="0.4">
           <div class="tick" id="gapThresholdTick"></div>
         </div>
       </label>
@@ -142,6 +150,13 @@
           <div class="tick" id="coverSecondsTick"></div>
         </div>
       </label>
+      <label class="field">
+        <span class="label"><span>Forgive look-aways up to</span><span id="forgiveSecondsValue"></span></span>
+        <div class="sliderBox">
+          <input id="forgiveSeconds" type="range" min="0.2" max="2" step="0.1" value="1.0">
+          <div class="tick" id="forgiveSecondsTick"></div>
+        </div>
+      </label>
       <label class="check"><input id="ignoreSmile" type="checkbox" checked> Ignore big smiles and laughs</label>
       <label class="check"><input id="beep" type="checkbox" checked> Beep on each yawn</label>
       <label class="check"><input id="showZoom" type="checkbox"> Show zoom boxes</label>
@@ -161,15 +176,17 @@ const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/f
 const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
-const GRACE_MS = 350;       // A brief flicker below the line doesn't cancel a yawn.
-const FORGET_FACE_MS = 1000;
+const FORGET_FACE_MS = 1000; // minimum time to keep a track alive once it's not detected
 const SMILE_LIMIT = 0.6;
 const MOVE_COLOR = "#7ee08a";
 const MOVEMENT_FULL = 4; // smoothed movement energy that counts as a "full" 100% meter
 const COVER_DISTANCE = 0.5; // how close a pose hand point must get to the mouth before we bother running the hand tracker
+const CLOSE_GRACE_MS = 350; // a mouth seen closing ends the yawn after this, so singing/talking doesn't add up
+const COVER_GRACE_MS = 300; // own short grace for an uncovered mouth, separate from forgiveSeconds
 const YAWN_MERGE_MS = 3000;  // a second yawn trigger this soon after the last one doesn't count again
 const COLORS = { idle: "#7fd0ff", opening: "#ffc857", yawn: "#ff5d73" };
-const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 8, moveThreshold: 20, moveRate: 0.2, coverSeconds: 1, gapThreshold: 0.30 };
+const HAND_BOX_COLOR = "#c79bff"; // zoom box color for hand crops, distinct from the face ones
+const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 8, moveThreshold: 20, moveRate: 0.2, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
 const CROP_SIZE = 256; // size of the square crop we zoom in on each head with
 
 const $ = (id) => document.getElementById(id);
@@ -185,7 +202,7 @@ cropCanvas.height = CROP_SIZE;
 const cropCtx = cropCanvas.getContext("2d");
 
 let landmarker, cropLandmarker, lips, audio, masterGain, flashTimer;
-let poseLandmarker, poseConnections, handLandmarker;
+let poseLandmarker, poseConnections, handLandmarker, handCropLandmarker;
 let tracks = [];
 let nextId = 1;
 let bodyTracks = [];
@@ -201,6 +218,12 @@ let lastEase = performance.now();
 function isDefault(value, defaultValue) {
   return Math.abs(value - defaultValue) < 0.001;
 }
+
+// How long to keep a track alive once its face/body stops being detected,
+// so a brief look-away or occlusion doesn't lose the in-progress yawn timer.
+function forgetWindow() {
+  return Math.max(FORGET_FACE_MS, Number($("forgiveSeconds").value) * 1000);
+}
 function showSettings() {
   const threshold = Number($("threshold").value);
   const holdSeconds = Number($("holdSeconds").value);
@@ -209,6 +232,7 @@ function showSettings() {
   const moveRate = Number($("moveRate").value);
   const coverSeconds = Number($("coverSeconds").value);
   const gapThreshold = Number($("gapThreshold").value);
+  const forgiveSeconds = Number($("forgiveSeconds").value);
   $("thresholdValue").textContent = threshold.toFixed(2) + (isDefault(threshold, DEFAULTS.threshold) ? " (default)" : "");
   $("holdSecondsValue").textContent = `${holdSeconds.toFixed(2)} s` + (isDefault(holdSeconds, DEFAULTS.holdSeconds) ? " (default)" : "");
   $("yawnStepValue").textContent = yawnStep + (isDefault(yawnStep, DEFAULTS.yawnStep) ? " (default)" : "");
@@ -216,6 +240,7 @@ function showSettings() {
   $("moveRateValue").textContent = moveRate.toFixed(2) + (isDefault(moveRate, DEFAULTS.moveRate) ? " (default)" : "");
   $("coverSecondsValue").textContent = `${coverSeconds.toFixed(2)} s` + (isDefault(coverSeconds, DEFAULTS.coverSeconds) ? " (default)" : "");
   $("gapThresholdValue").textContent = gapThreshold.toFixed(2) + (isDefault(gapThreshold, DEFAULTS.gapThreshold) ? " (default)" : "");
+  $("forgiveSecondsValue").textContent = `${forgiveSeconds.toFixed(2)} s` + (isDefault(forgiveSeconds, DEFAULTS.forgiveSeconds) ? " (default)" : "");
   $("mark").style.left = `${$("threshold").value * 100}%`;
   $("gapMark").style.left = `${$("gapThreshold").value * 100}%`;
   $("movementMark").style.left = `${moveThreshold}%`;
@@ -227,6 +252,7 @@ $("moveThreshold").addEventListener("input", showSettings);
 $("moveRate").addEventListener("input", showSettings);
 $("coverSeconds").addEventListener("input", showSettings);
 $("gapThreshold").addEventListener("input", showSettings);
+$("forgiveSeconds").addEventListener("input", showSettings);
 showSettings();
 
 // Places the small tick under a slider at its default value, once.
@@ -242,6 +268,7 @@ setTick("moveThreshold", DEFAULTS.moveThreshold);
 setTick("moveRate", DEFAULTS.moveRate);
 setTick("coverSeconds", DEFAULTS.coverSeconds);
 setTick("gapThreshold", DEFAULTS.gapThreshold);
+setTick("forgiveSeconds", DEFAULTS.forgiveSeconds);
 
 $("resetTuning").addEventListener("click", () => {
   $("threshold").value = DEFAULTS.threshold;
@@ -251,6 +278,11 @@ $("resetTuning").addEventListener("click", () => {
   $("moveRate").value = DEFAULTS.moveRate;
   $("coverSeconds").value = DEFAULTS.coverSeconds;
   $("gapThreshold").value = DEFAULTS.gapThreshold;
+  $("forgiveSeconds").value = DEFAULTS.forgiveSeconds;
+  if ($("camQuality").value !== "1080") {
+    $("camQuality").value = "1080";
+    $("camQuality").dispatchEvent(new Event("change")); // restarts the camera if it's running
+  }
   showSettings();
 });
 
@@ -402,6 +434,25 @@ $("start").addEventListener("click", async () => {
       } catch {
         handLandmarker = await HandLandmarker.createFromOptions(files, handOptions("CPU"));
       }
+
+      try {
+        // A second hand tracker, in IMAGE mode, so we can zoom in on one
+        // person's hand-over-mouth area at a time (same reasoning as the
+        // face crop tracker above).
+        const handCropOptions = (delegate) => ({
+          baseOptions: { modelAssetPath: HAND_MODEL, delegate },
+          runningMode: "IMAGE",
+          numHands: 2,
+        });
+        try {
+          handCropLandmarker = await HandLandmarker.createFromOptions(files, handCropOptions("GPU"));
+        } catch {
+          handCropLandmarker = await HandLandmarker.createFromOptions(files, handCropOptions("CPU"));
+        }
+      } catch (err) {
+        console.error(err);
+        // No zoom-in path for hands; full-frame hand detection still works.
+      }
     } catch (err) {
       console.error(err);
       $("loading").textContent = "Hand-over-mouth detection couldn't load. Everything else still works.";
@@ -412,20 +463,39 @@ $("start").addEventListener("click", async () => {
   }
   try {
     $("loading").textContent = "Waiting for camera permission.";
-    video.srcObject = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
-      audio: false,
-    });
-    await video.play();
+    await startCamera();
   } catch (err) {
     console.error(err);
     return fail("The camera didn't start. Allow camera access for this page, close other apps using it, then refresh.");
   }
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
   $("intro").hidden = true;
   $("intro").style.display = "none";
   requestAnimationFrame(loop);
+});
+
+// Starts (or restarts, if already running) the webcam stream at the quality
+// picked in Tune it, then resizes the canvas to match whatever the camera
+// actually gave us.
+async function startCamera() {
+  if (video.srcObject) {
+    video.srcObject.getTracks().forEach((track) => track.stop());
+  }
+  const size = $("camQuality").value === "720" ? { width: 1280, height: 720 } : { width: 1920, height: 1080 };
+  video.srcObject = await navigator.mediaDevices.getUserMedia({
+    video: { width: { ideal: size.width }, height: { ideal: size.height }, facingMode: "user" },
+    audio: false,
+  });
+  await video.play();
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  $("camSize").textContent = `Camera is giving ${video.videoWidth} × ${video.videoHeight}`;
+}
+
+// Changing the quality while the camera's already running swaps the stream
+// right away. Before it's started, this just changes what Start camera uses.
+$("camQuality").addEventListener("change", () => {
+  if (!video.srcObject) return;
+  startCamera().catch((err) => console.error(err));
 });
 
 function fail(message) {
@@ -481,23 +551,35 @@ function endYawn(t, now) {
 }
 
 function updateTrack(t, jaw, gap, smile, now) {
+  if (t.gapNormal === undefined) t.gapNormal = gap; // first gap seen becomes this person's starting "normal"
   const smiling = $("ignoreSmile").checked && smile >= SMILE_LIMIT;
   const threshold = Number($("threshold").value);
   const gapThreshold = Number($("gapThreshold").value);
-  const open = (jaw >= threshold || gap >= gapThreshold) && !smiling;
+  const rise = gap - t.gapNormal; // how much wider than usual, for this person
+  const open = (jaw >= threshold || rise >= gapThreshold) && !smiling;
+  // A visibly closed mouth ends the yawn after a short grace. (While the face is
+  // missing, e.g. head turned, this isn't called at all, so the "Forgive
+  // look-aways" window only covers the face being out of sight.)
   if (open) {
     if (t.start === null) t.start = now;
     t.lastOpen = now;
-  } else if (t.start !== null && now - t.lastOpen > GRACE_MS) {
+  } else if (t.start !== null && now - t.lastOpen > CLOSE_GRACE_MS) {
     endYawn(t, now);
   }
   t.held = t.start === null ? 0 : t.lastOpen - t.start;
-  t.smiling = smiling && (jaw >= threshold || gap >= gapThreshold);
+  t.smiling = smiling && (jaw >= threshold || rise >= gapThreshold);
   if (t.start !== null && !t.fired && t.held >= Number($("holdSeconds").value) * 1000) {
     t.fired = true;
     t.entry = tryYawn(`face ${t.id}`, now);
   }
   t.state = t.fired ? "yawn" : t.start !== null ? "opening" : "idle";
+  t.gapRise = rise;
+  // Slowly learn this person's normal, mouth-closed gap, but only while idle
+  // and not already creeping up toward the threshold, so yawns and big mouth
+  // movements don't drag the baseline up with them.
+  if (t.state === "idle" && gap < t.gapNormal + gapThreshold / 2) {
+    t.gapNormal += (gap - t.gapNormal) * 0.02;
+  }
 }
 
 // Skips counting a yawn that's too close after the last one, so a cover-the-mouth
@@ -537,7 +619,7 @@ function recordYawn(label) {
   return li;
 }
 
-function drawFace(points, t, jaw, gap) {
+function drawFace(points, t, jaw, rise) {
   const w = canvas.width;
   const h = canvas.height;
   const color = COLORS[t.state];
@@ -559,7 +641,7 @@ function drawFace(points, t, jaw, gap) {
   }
   ctx.stroke();
 
-  const text = `Face ${t.id}  jaw ${jaw.toFixed(2)}  gap ${gap.toFixed(2)}`;
+  const text = `Face ${t.id}  jaw ${jaw.toFixed(2)}  gap ${rise >= 0 ? "+" : ""}${rise.toFixed(2)}`;
   ctx.font = `600 ${22 * unit}px system-ui, sans-serif`;
   const labelHeight = 32 * unit;
   const labelTop = Math.max(0, top - labelHeight);
@@ -580,14 +662,14 @@ function showReadout(lead) {
     $("holdFill").style.width = "0%";
     return;
   }
-  const { track: t, jaw, gap } = lead;
+  const { track: t, jaw, rise } = lead;
   const needed = Number($("holdSeconds").value) * 1000;
   const color = COLORS[t.state];
   $("jawValue").textContent = jaw.toFixed(2);
   $("jawFill").style.width = `${Math.min(jaw, 1) * 100}%`;
   $("jawFill").style.background = color;
-  $("gapValue").textContent = gap.toFixed(2);
-  $("gapFill").style.width = `${Math.min(gap, 1) * 100}%`;
+  $("gapValue").textContent = `${rise >= 0 ? "+" : ""}${rise.toFixed(2)}`;
+  $("gapFill").style.width = `${Math.min(Math.max(rise, 0), 1) * 100}%`;
   $("gapFill").style.background = color;
   $("holdValue").textContent = `${(t.held / 1000).toFixed(1)} s`;
   $("holdFill").style.width = `${Math.min(t.held / needed, 1) * 100}%`;
@@ -666,24 +748,7 @@ function handNearMouth(points) {
   return { near, mouth, scale };
 }
 
-// Smallest polygon wrapping a set of 2D points (monotone chain), and a plain
-// ray-casting test for whether a point sits inside a polygon.
-function convexHull(points) {
-  const pts = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
-  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const build = (list) => {
-    const hull = [];
-    for (const p of list) {
-      while (hull.length >= 2 && cross(hull[hull.length - 2], hull[hull.length - 1], p) <= 0) hull.pop();
-      hull.push(p);
-    }
-    return hull;
-  };
-  const lower = build(pts);
-  const upper = build(pts.slice().reverse());
-  return lower.slice(0, -1).concat(upper.slice(0, -1));
-}
-
+// A plain ray-casting test for whether a point sits inside a polygon.
 function pointInPolygon(pt, poly) {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -695,29 +760,61 @@ function pointInPolygon(pt, poly) {
   return inside;
 }
 
+// Hand landmark indexes: wrist 0, thumb 1-4, index 5-8, middle 9-12, ring 13-16, pinky 17-20.
+const PALM_IDX = [0, 1, 5, 9, 13, 17];
+const FINGER_SEGMENTS = [
+  [1, 2], [2, 3], [3, 4],
+  [5, 6], [6, 7], [7, 8],
+  [9, 10], [10, 11], [11, 12],
+  [13, 14], [14, 15], [15, 16],
+  [17, 18], [18, 19], [19, 20],
+];
+
+// Shortest distance from a point to a line segment.
+function distToSegment(pt, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? clamp(((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq, 0, 1) : 0;
+  const px = a.x + t * dx, py = a.y + t * dy;
+  return Math.hypot(pt.x - px, pt.y - py);
+}
+
+// Whether a point (in pixels) sits over a hand's actual shape: inside the palm,
+// or within a finger's width of one of its segments.
+function handCoversPoint(pt, handPx) {
+  const palm = PALM_IDX.map((i) => handPx[i]);
+  if (pointInPolygon(pt, palm)) return true;
+  const handSize = Math.hypot(handPx[9].x - handPx[0].x, handPx[9].y - handPx[0].y);
+  const fingerRadius = 0.12 * handSize;
+  return FINGER_SEGMENTS.some(([a, b]) => distToSegment(pt, handPx[a], handPx[b]) <= fingerRadius);
+}
+
 // Watches one person's mouth against the real hand tracker's finger shapes, so a
-// cover only counts when a hand's actual outline overlaps the mouth, not just gets close.
-function updateCover(t, points, near, mouth, scale, hands, now) {
+// cover only counts when a hand's actual shape overlaps the mouth, not just gets close.
+function updateCover(t, points, near, mouth, scale, hands, now, vw, vh) {
   const cornerA = points[9], cornerB = points[10];
-  let coveringHull = null;
-  for (const hand of hands) {
-    const hull = convexHull(hand);
-    if (pointInPolygon(mouth, hull) && (pointInPolygon(cornerA, hull) || pointInPolygon(cornerB, hull))) {
-      coveringHull = hull;
-      break;
-    }
-  }
-  const covered = near && coveringHull !== null;
+  const toPx = (p) => ({ x: p.x * vw, y: p.y * vh });
+  const handsPx = hands.map((hand) => hand.map(toPx));
+  const isCovered = (p) => handsPx.some((handPx) => handCoversPoint(toPx(p), handPx));
+  const mouthCovered = isCovered(mouth);
+  const cornerACovered = isCovered(cornerA);
+  const cornerBCovered = isCovered(cornerB);
+  const covered = near && mouthCovered && cornerACovered && cornerBCovered;
 
   t.covered = covered;
   t.coverMouth = mouth;
   t.coverScale = scale;
-  t.coverHull = coveringHull || (near ? nearestHand(hands, mouth) : null);
+  t.coverHands = near ? hands : null;
+  t.coverPoints = near ? [
+    { p: mouth, covered: mouthCovered },
+    { p: cornerA, covered: cornerACovered },
+    { p: cornerB, covered: cornerBCovered },
+  ] : null;
 
   if (covered) {
     t.coverStart ??= now;
     t.coverLast = now;
-  } else if (now - t.coverLast > GRACE_MS) {
+  } else if (now - t.coverLast > COVER_GRACE_MS) {
     t.coverStart = null;
     t.coverFired = false;
   }
@@ -725,19 +822,6 @@ function updateCover(t, points, near, mouth, scale, hands, now) {
     t.coverFired = true;
     tryYawn(`person ${t.id}, hand over mouth`, now);
   }
-}
-
-// Picks whichever detected hand is closest to a person's mouth, so we have
-// something to draw even when that hand isn't actually covering yet.
-function nearestHand(hands, mouth) {
-  let best = null, bestDistance = Infinity;
-  for (const hand of hands) {
-    const cx = hand.reduce((s, p) => s + p.x, 0) / hand.length;
-    const cy = hand.reduce((s, p) => s + p.y, 0) / hand.length;
-    const d = Math.hypot(cx - mouth.x, cy - mouth.y);
-    if (d < bestDistance) { bestDistance = d; best = hand; }
-  }
-  return best ? convexHull(best) : null;
 }
 
 function drawBody(points, t, now) {
@@ -760,13 +844,31 @@ function drawBody(points, t, now) {
   }
   ctx.stroke();
 
-  if (t.coverHull) {
+  if (t.coverHands) {
     ctx.strokeStyle = COLORS.opening;
     ctx.lineWidth = 3 * unit;
-    ctx.beginPath();
-    t.coverHull.forEach((p, i) => (i === 0 ? ctx.moveTo(X(p), Y(p)) : ctx.lineTo(X(p), Y(p))));
-    ctx.closePath();
-    ctx.stroke();
+    t.coverHands.forEach((hand) => {
+      ctx.beginPath();
+      PALM_IDX.forEach((i, j) => (j === 0 ? ctx.moveTo(X(hand[i]), Y(hand[i])) : ctx.lineTo(X(hand[i]), Y(hand[i]))));
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      FINGER_SEGMENTS.forEach(([a, b]) => {
+        ctx.moveTo(X(hand[a]), Y(hand[a]));
+        ctx.lineTo(X(hand[b]), Y(hand[b]));
+      });
+      ctx.stroke();
+    });
+  }
+
+  if (t.coverPoints) {
+    const dotRadius = 5 * unit;
+    t.coverPoints.forEach(({ p, covered }) => {
+      ctx.fillStyle = covered ? MOVE_COLOR : COLORS.yawn;
+      ctx.beginPath();
+      ctx.arc(X(p), Y(p), dotRadius, 0, Math.PI * 2);
+      ctx.fill();
+    });
   }
 
   if (t.covered && !t.coverFired) {
@@ -802,30 +904,52 @@ function drawBody(points, t, now) {
   }
 }
 
-function trackBodies(result, now) {
+function trackBodies(result, now, headBoxesAligned, vw, vh) {
   const dt = Math.min((now - lastMoveAt) / 1000, 0.25);
   lastMoveAt = now;
 
   const used = new Set();
   let totalSpeed = 0;
-  const people = result.landmarks.map((points) => {
+  const people = result.landmarks.map((points, i) => {
     const shoulderL = points[11], shoulderR = points[12];
     const shoulder = { x: (shoulderL.x + shoulderR.x) / 2, y: (shoulderL.y + shoulderR.y) / 2 };
     const track = matchBodyTrack(shoulder, used, now);
     updateMovement(track, points, now);
     totalSpeed += track.speed;
-    return { points, track, ...handNearMouth(points) };
+    return { points, track, headBox: headBoxesAligned[i], ...handNearMouth(points) };
   });
 
-  // Only run the hand tracker when someone's pose-estimated hand is actually close.
-  const anyNear = people.some((p) => p.near);
-  const hands = (anyNear && handLandmarker) ? handLandmarker.detectForVideo(video, now).landmarks : [];
+  // For each person whose pose-estimated hand is actually close to their
+  // mouth, zoom in on a box around their head (1.5x bigger) and detect hands
+  // on just that crop, so a small, distant hand is still found. People with
+  // no usable head box fall back to one shared full-frame hand pass.
+  let fallbackHands = null;
+  const activeHandBoxes = [];
+  people.forEach((p) => {
+    if (!p.near) { p.hands = []; return; }
+    const box = p.headBox ? growBox(p.headBox, 1.5, vw, vh) : null;
+    if (box && handCropLandmarker) {
+      activeHandBoxes.push(box);
+      cropCtx.drawImage(video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
+      const cropResult = handCropLandmarker.detect(cropCanvas);
+      p.hands = cropResult.landmarks.map((hand) => hand.map((pt) => ({
+        x: (box.x + pt.x * box.size) / vw,
+        y: (box.y + pt.y * box.size) / vh,
+      })));
+    } else {
+      fallbackHands ??= handLandmarker ? handLandmarker.detectForVideo(video, now).landmarks : [];
+      p.hands = fallbackHands;
+    }
+  });
 
-  people.forEach(({ points, track, near, mouth, scale }) => {
-    updateCover(track, points, near, mouth, scale, hands, now);
+  people.forEach(({ points, track, near, mouth, scale, hands }) => {
+    updateCover(track, points, near, mouth, scale, hands, now, vw, vh);
     drawBody(points, track, now);
   });
-  bodyTracks = bodyTracks.filter((t) => now - t.seen <= FORGET_FACE_MS);
+  bodyTracks = bodyTracks.filter((t) => now - t.seen <= forgetWindow());
+  if ($("showZoom").checked) {
+    drawZoomBoxes(activeHandBoxes, HAND_BOX_COLOR);
+  }
 
   energy += (totalSpeed - energy) * (1 - Math.exp(-dt / 0.6));
   const movementScore = Math.min(energy / MOVEMENT_FULL, 1) * 100;
@@ -865,13 +989,26 @@ function headBox(points, vw, vh) {
   };
 }
 
-// Draws each head box as a dashed outline, mirrored like everything else.
-function drawZoomBoxes(boxes) {
+// Same center as a given box, scaled by `factor`, then shrunk/clamped to fit
+// the frame — used to go from a person's head box to a wider hand-search box.
+function growBox(box, factor, vw, vh) {
+  const cx = box.x + box.size / 2;
+  const cy = box.y + box.size / 2;
+  const size = Math.min(box.size * factor, vw, vh);
+  return {
+    x: clamp(cx - size / 2, 0, vw - size),
+    y: clamp(cy - size / 2, 0, vh - size),
+    size,
+  };
+}
+
+// Draws each box as a dashed outline, mirrored like everything else.
+function drawZoomBoxes(boxes, color) {
   const w = canvas.width;
   const unit = w / 1280;
   ctx.save();
   ctx.setLineDash([6 * unit, 6 * unit]);
-  ctx.strokeStyle = COLORS.idle;
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2 * unit;
   boxes.forEach((box) => ctx.strokeRect(w - (box.x + box.size), box.y, box.size, box.size));
   ctx.restore();
@@ -888,7 +1025,10 @@ function loop() {
   // Pose runs first each frame; the head boxes below, and the movement/hand
   // stuff later on, all reuse this same result instead of detecting twice.
   const poseResult = poseLandmarker ? poseLandmarker.detectForVideo(video, now) : null;
-  const headBoxes = poseResult ? poseResult.landmarks.map((points) => headBox(points, vw, vh)).filter(Boolean) : [];
+  // Kept index-aligned with poseResult.landmarks (nulls included) so trackBodies
+  // can look up a person's own head box by their pose index.
+  const headBoxesAligned = poseResult ? poseResult.landmarks.map((points) => headBox(points, vw, vh)) : [];
+  const headBoxes = headBoxesAligned.filter(Boolean);
 
   // If we have usable head boxes, zoom in on each one and detect faces on the
   // crop (full size, so a distant face isn't just a handful of pixels).
@@ -929,23 +1069,23 @@ function loop() {
     const smile = (score(categories, "mouthSmileLeft") + score(categories, "mouthSmileRight")) / 2;
     const track = matchTrack(points[1], used, now);
     updateTrack(track, jaw, gap, smile, now);
-    drawFace(points, track, jaw, gap);
-    const leadScore = Math.max(jaw / Number($("threshold").value), gap / Number($("gapThreshold").value));
-    if (!lead || leadScore > lead.score) lead = { track, jaw, gap, score: leadScore };
+    drawFace(points, track, jaw, track.gapRise);
+    const leadScore = Math.max(jaw / Number($("threshold").value), track.gapRise / Number($("gapThreshold").value));
+    if (!lead || leadScore > lead.score) lead = { track, jaw, rise: track.gapRise, score: leadScore };
   });
 
   tracks = tracks.filter((t) => {
-    if (now - t.seen <= FORGET_FACE_MS) return true;
+    if (now - t.seen <= forgetWindow()) return true;
     endYawn(t, now);
     return false;
   });
   showReadout(lead);
 
   if (poseResult) {
-    trackBodies(poseResult, now);
+    trackBodies(poseResult, now, headBoxesAligned, vw, vh);
   }
   if ($("showZoom").checked) {
-    drawZoomBoxes(headBoxes);
+    drawZoomBoxes(headBoxes, COLORS.idle);
   }
 }
 </script>
