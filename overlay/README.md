@@ -1,4 +1,4 @@
-# Yawn Overlay: light for the wooden breathing piece (v1.6, 2026-12-07)
+# Yawn Overlay: light for the wooden breathing piece (v1.7, 2026-12-07)
 
 Soft light projected onto the team's piece: 14 plywood strips that two servos
 bulge as the room gets sleepier and flatten as people move (Adin's
@@ -22,9 +22,11 @@ do the shape.
   gathers along its crest.
 - **Inhale:** each time the hump grows (a yawn), one soft band runs from the
   moving end(s) to the crest, as if air were drawn in, fading as it arrives.
-- **Exhale:** each time the hump flattens (the room wakes), a ring of light
-  leaves the crest and spreads past the strip ends onto the frame, fading out.
-  A big wake-up sends a second, fainter ring.
+- **Exhale:** while movement releases the hump, rings of light keep leaving
+  the crest, about one every 2 s, and spread past the strip ends onto the
+  frame, fading out. The release is slow on purpose (detector tuning,
+  2026-12-07: at most 2.4 awake points a second, so a full release takes about
+  40 s of movement); the rings are tuned to that pace.
 - **Memory (M, off at first):** each yawn leaves one strip faintly lit. On the
   next yawn the breath glow goes mostly to the kept strips, so the room's past
   yawns light up together. Strips fade over a few minutes.

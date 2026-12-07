@@ -1,4 +1,4 @@
-// Yawn Overlay (v1.5, 2026-12-07; v1 2026-12-06)
+// Yawn Overlay (v1.7, 2026-12-07; v1 2026-12-06)
 //
 // Soft light projected onto the team's wooden piece: 14 flexible plywood
 // strips that two servos bulge as the room gets sleepier and flatten as people
@@ -13,8 +13,9 @@
 //     moving end(s) to the crest.
 //  4. Memory (key M, off at first): each yawn leaves one strip faintly lit;
 //     the glow goes mostly to the kept strips, so past yawns light up together.
-//  5. Exhale: each time the hump flattens (the room wakes), a ring of light
-//     leaves the crest and spreads out past the plate's edge, fading.
+//  5. Exhale: while movement releases the hump (slowly, since the detector's
+//     2026-12-07 tuning), rings of light keep leaving the crest, about one
+//     every 2 s, spreading out past the plate's edge and fading.
 //
 // How high the hump is comes from the awake level, the same number the
 // detector sends the Arduino, delayed the way the Arduino glides the servos
@@ -386,13 +387,16 @@ function draw() {
   servo += (awake - servo) * (S.lag > 0 ? 1 - Math.exp(-dt / S.lag) : 1);
   rise = constrain(1 - servo / 100, 0, 1);
 
-  // Inhale and exhale follow how fast the hump moves. The detector moves the
-  // awake level at most 20 points a second, so full strength is a speed of
-  // 0.15 a second (allowing for the lag). The exhale ring fades slowly.
+  // Inhale and exhale follow how fast the hump moves. A yawn drops the awake
+  // level by 11 at up to 20 points a second, so the inhale is at full strength
+  // at a speed of 0.15 a second (allowing for the lag). Movement releases it
+  // far more slowly (detector main 99d8067: "How fast movement raises it" 0.03,
+  // at most 2.4 points a second), so the exhale is at full strength at 0.02 a
+  // second. The exhale ring fades slowly.
   if (dt > 0) {
     const speed = (rise - prevRise) / dt;
     const upAmp = Math.sqrt(constrain(speed / 0.15, 0, 1));
-    const downAmp = Math.sqrt(constrain(-speed / 0.15, 0, 1));
+    const downAmp = Math.sqrt(constrain(-speed / 0.02, 0, 1));
     inhaleAmp += (upAmp - inhaleAmp) * (1 - Math.exp(-dt / 0.15));
     exhaleAmp += (downAmp - exhaleAmp) * (1 - Math.exp(-dt / (downAmp > exhaleAmp ? 0.15 : 0.4)));
     // Each movement sends its own band or ring: the phase runs 0 to 1 while
@@ -590,7 +594,7 @@ function updateStatus(t) {
   const ends = { right: "right end moves", left: "left end moves", both: "both ends move" }[S.moving];
   document.getElementById("status").textContent =
     `awake ${Math.round(awake)}${detectorLive(t) ? " (detector)" : " (local)"} · hump ${Math.round(rise * 100)}% ` +
-    `(servos about ${Math.round(20 + 1.4 * servo)}°) · ${yawnCount} yawn${yawnCount === 1 ? "" : "s"}, last ${lastYawn} · detector: ${detector} · ` +
+    `(servos about ${Math.trunc(servo * 1.4) + 20}°) · ${yawnCount} yawn${yawnCount === 1 ? "" : "s"}, last ${lastYawn} · detector: ${detector} · ` +
     (S.shape === "plate" ? `plate, ${ends}` : `rectangle, turned ${S.rot}/4, ${ends}`) +
     ` · ${S.palette} colors · memory ${S.memory ? "on" : "off"} · ${Math.round(frameRate())} fps` +
     (Calib.isActive() ? " · CALIBRATING" : "") + (preview ? " · WOOD PREVIEW (laptop only; press W before projecting)" : "");
