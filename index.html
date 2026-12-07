@@ -14,6 +14,7 @@
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
   .app { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; max-width: 1400px; margin: 0 auto; padding: 16px; }
   @media (max-width: 860px) { .app { grid-template-columns: minmax(0, 1fr); } }
+  #cameraArea { position: relative; display: grid; gap: 12px; align-content: start; min-width: 0; }
   .stage { position: relative; aspect-ratio: 16 / 9; background: #000; border: 4px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
   .stage.flash { border-color: var(--yawn); }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
@@ -43,20 +44,31 @@
   h2 { margin: 0; font-size: 14px; }
   ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 170px; overflow: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .error { color: var(--yawn); font-weight: 600; }
+  .camGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 860px) { .camGrid { grid-template-columns: minmax(0, 1fr); } }
+  .camPanel { display: grid; gap: 6px; min-width: 0; }
+  .camHead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+  .camHead span { font-weight: 600; }
+  .camHead select { font: inherit; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; max-width: 40%; }
+  .camRemove { padding: 2px 10px; line-height: 1.2; margin-left: auto; }
+  .camLoading { font-size: 12px; color: var(--muted); min-height: 1.2em; margin: 0; }
 </style>
 </head>
 <body>
 <main class="app">
-  <section class="stage" id="stage">
-    <video id="video" playsinline muted></video>
-    <canvas id="canvas" width="1280" height="720"></canvas>
+  <section id="cameraArea">
     <div class="banner" id="banner" hidden>YAWN!</div>
-    <div class="intro" id="intro">
-      <h1 style="margin:0;font-size:26px">Yawn Detector</h1>
-      <p>Your video stays on this computer. Nothing is recorded or uploaded.</p>
-      <button id="start">Start camera</button>
-      <p id="loading" role="status"></p>
+    <div class="stage" id="introStage">
+      <div class="intro" id="intro">
+        <h1 style="margin:0;font-size:26px">Yawn Detector</h1>
+        <p>Your video stays on this computer. Nothing is recorded or uploaded.</p>
+        <button id="start">Start camera</button>
+        <p id="loading" role="status"></p>
+      </div>
     </div>
+    <div class="camGrid" id="camGrid" hidden></div>
+    <button class="quiet" id="addCamera" hidden>+ Add camera</button>
+    <p class="label" id="deviceDebug" style="display:block;margin:6px 0 0"></p>
   </section>
 
   <aside>
@@ -68,6 +80,11 @@
       </label>
       <div id="lamp"></div>
       <label class="check"><input id="hum" type="checkbox" checked> Play the hum</label>
+      <div class="count">
+        <button class="quiet" id="connectArduino">Connect light &amp; bubbles</button>
+        <span class="label" id="arduinoStatus">Not connected</span>
+      </div>
+      <div class="label"><span>People found</span><span id="peopleCount">0</span></div>
       <div>
         <div class="label"><span>Room movement</span><span id="movementValue">0</span></div>
         <div class="track"><div class="fill" id="movementFill"></div><div id="movementMark"></div></div>
@@ -94,13 +111,12 @@
     <div class="card">
       <div class="count"><h2>Tune it</h2><button class="quiet" id="resetTuning">Reset to defaults</button></div>
       <label class="field">
-        <span class="label"><span>Camera quality</span></span>
-        <select id="camQuality">
-          <option value="1080" selected>1080p (default)</option>
-          <option value="720">720p</option>
+        <span class="label"><span>Body tracker accuracy</span></span>
+        <select id="poseModel">
+          <option value="full" selected>Full (default)</option>
+          <option value="lite">Lite (faster)</option>
         </select>
       </label>
-      <div class="label" id="camSize"></div>
       <label class="field">
         <span class="label"><span>How wide counts as open</span><span id="thresholdValue"></span></span>
         <div class="sliderBox">
@@ -125,7 +141,7 @@
       <label class="field">
         <span class="label"><span>How much each yawn lowers it</span><span id="yawnStepValue"></span></span>
         <div class="sliderBox">
-          <input id="yawnStep" type="range" min="1" max="30" step="1" value="8">
+          <input id="yawnStep" type="range" min="1" max="30" step="1" value="11">
           <div class="tick" id="yawnStepTick"></div>
         </div>
       </label>
@@ -173,7 +189,10 @@
 const VERSION = "0.10.14";
 const BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`;
 const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
-const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const POSE_MODELS = {
+  full: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+  lite: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+};
 const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
 const FORGET_FACE_MS = 1000; // minimum time to keep a track alive once it's not detected
@@ -186,32 +205,47 @@ const COVER_GRACE_MS = 300; // own short grace for an uncovered mouth, separate 
 const YAWN_MERGE_MS = 3000;  // a second yawn trigger this soon after the last one doesn't count again
 const COLORS = { idle: "#7fd0ff", opening: "#ffc857", yawn: "#ff5d73" };
 const HAND_BOX_COLOR = "#c79bff"; // zoom box color for hand crops, distinct from the face ones
-const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 8, moveThreshold: 20, moveRate: 0.2, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
+const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 11, moveThreshold: 20, moveRate: 0.2, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
 const CROP_SIZE = 256; // size of the square crop we zoom in on each head with
+const MAX_CAMERAS = 4;
+// 15 pictures a second instead of 30: halves how much of a USB port each camera
+// reserves, so two cameras can share one dongle. The detector takes turns
+// between cameras, so it never used the extra frames anyway.
+const CAMERA_FPS = { ideal: 15, max: 15 };
+const PREFS_KEY = "yawnDetectorCameras";
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
-const video = $("video");
-const canvas = $("canvas");
-const ctx = canvas.getContext("2d");
+
 // Reusable offscreen canvas for drawing a zoomed-in crop of one person's head
-// before running face detection on just that crop.
+// before running face detection on just that crop. Shared across cameras --
+// only one camera is ever processed at a time, so this is safe.
 const cropCanvas = document.createElement("canvas");
 cropCanvas.width = CROP_SIZE;
 cropCanvas.height = CROP_SIZE;
 const cropCtx = cropCanvas.getContext("2d");
+// Reusable offscreen canvas for drawing one tile of a frame (for the
+// section-by-section distant-people scan) before running pose detection on it.
+const tileCanvas = document.createElement("canvas");
+const tileCtx = tileCanvas.getContext("2d");
+let tileCanvasW = 0, tileCanvasH = 0;
 
-let landmarker, cropLandmarker, lips, audio, masterGain, flashTimer;
-let poseLandmarker, poseConnections, handLandmarker, handCropLandmarker;
-let tracks = [];
-let nextId = 1;
-let bodyTracks = [];
-let nextBodyId = 1;
+let lips, audio, masterGain, flashTimer, flashPanel;
+// IMAGE-mode models are stateless, so one copy is shared by every camera.
+let cropLandmarker, handCropLandmarker, poseTileLandmarker, poseConnections;
+// Kept so new cameras, and the body-tracker-accuracy select, can load more
+// VIDEO-mode landmarkers later without re-downloading anything.
+let visionFiles, FaceLandmarkerClass, PoseLandmarkerClass, HandLandmarkerClass;
+
+let cameras = [];
+let nextCamId = 1;
+let availableDevices = [];
+let rrIndex = 0; // which camera the round-robin looks at next
+
 let total = 0;
 let energy = 0;
-let lastMoveAt = performance.now();
+let lastRoomMoveAt = performance.now();
 let lastYawnAt = -Infinity;
-let lastVideoTime = -1;
 let awakeTarget = Number($("awake").value);
 let lastEase = performance.now();
 
@@ -279,9 +313,9 @@ $("resetTuning").addEventListener("click", () => {
   $("coverSeconds").value = DEFAULTS.coverSeconds;
   $("gapThreshold").value = DEFAULTS.gapThreshold;
   $("forgiveSeconds").value = DEFAULTS.forgiveSeconds;
-  if ($("camQuality").value !== "1080") {
-    $("camQuality").value = "1080";
-    $("camQuality").dispatchEvent(new Event("change")); // restarts the camera if it's running
+  if ($("poseModel").value !== "full") {
+    $("poseModel").value = "full";
+    $("poseModel").dispatchEvent(new Event("change")); // swaps the body tracker if it's running
   }
   showSettings();
 });
@@ -314,8 +348,89 @@ function ensureAudio() {
 }
 
 // Updates the readout, the lamp, and (if the hum has started) its volume.
+// --- Arduino (LED matrix + bubble relay) over USB, using Chrome's Web Serial ---
+// The page sends plain text lines: "A<0-100>" for the awake level, "Y" for a yawn.
+let serialWriter = null;
+let arduinoReady = false;
+let lastSentAwake = -1;
+const serialEncoder = new TextEncoder();
+
+function setArduinoStatus(text) {
+  $("arduinoStatus").textContent = text;
+}
+
+function sendArduino(line) {
+  if (!serialWriter || !arduinoReady) return;
+  serialWriter.write(serialEncoder.encode(line + "\n")).catch((err) => console.error(err));
+}
+
+// Only sends when the whole-number level changes, so the easing doesn't flood the cable.
+function sendAwakeToArduino(level) {
+  const rounded = Math.round(level);
+  if (rounded === lastSentAwake) return;
+  lastSentAwake = rounded;
+  sendArduino(`A${rounded},${rounded}`); // sent twice so the Arduino can spot garbled messages
+}
+
+function markArduinoReady() {
+  if (arduinoReady || !serialWriter) return;
+  arduinoReady = true;
+  lastSentAwake = -1;
+  setArduinoStatus("Connected");
+  sendAwakeToArduino(Number($("awake").value));
+}
+
+// Reads lines from the Arduino. Opening the port restarts an Uno, which runs its
+// quick light test and then prints "Ready" -- that's when we start sending.
+async function readArduino(port) {
+  const decoder = new TextDecoderStream();
+  port.readable.pipeTo(decoder.writable).catch(() => {});
+  const reader = decoder.readable.getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let i;
+      while ((i = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, i).trim();
+        buffer = buffer.slice(i + 1);
+        if (line.startsWith("Ready")) markArduinoReady();
+      }
+    }
+  } catch (err) {
+    console.error(err);
+  }
+  serialWriter = null;
+  arduinoReady = false;
+  setArduinoStatus("Disconnected");
+  $("connectArduino").disabled = false;
+}
+
+$("connectArduino").addEventListener("click", async () => {
+  if (!("serial" in navigator)) {
+    setArduinoStatus("Needs Chrome or Edge");
+    return;
+  }
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    serialWriter = port.writable.getWriter();
+    arduinoReady = false;
+    $("connectArduino").disabled = true;
+    setArduinoStatus("Starting (light runs a quick test)…");
+    readArduino(port);
+    setTimeout(markArduinoReady, 8000); // in case "Ready" was missed
+  } catch (err) {
+    console.error(err);
+    setArduinoStatus(err.name === "NotFoundError" ? "No port picked" : "Couldn't connect. Close the Arduino Serial Monitor and try again.");
+  }
+});
+
 function applyAwake(level) {
   $("awakeValue").textContent = `Awake ${Math.round(level)}%`;
+  sendAwakeToArduino(level);
   const t = level / 100;
   // Color stops: asleep = dim deep red, halfway = warm orange, awake = warm white.
   const red = [120, 6, 4], orange = [255, 110, 40], white = [255, 244, 214];
@@ -364,138 +479,89 @@ $("reset").addEventListener("click", () => {
   $("log").innerHTML = '<li id="empty">No yawns yet</li>';
 });
 
-$("start").addEventListener("click", async () => {
-  $("start").disabled = true;
-  ensureAudio();
+// Creates one landmarker, trying GPU first and falling back to CPU.
+async function createLandmarker(Class, opts) {
+  const withDelegate = (delegate) => ({ ...opts, baseOptions: { ...opts.baseOptions, delegate } });
   try {
-    $("loading").textContent = "Loading the face tracker. The first time can take a few seconds.";
-    const { FaceLandmarker, PoseLandmarker, HandLandmarker, FilesetResolver } = await import(`${BASE}/vision_bundle.mjs`);
-    const files = await FilesetResolver.forVisionTasks(`${BASE}/wasm`);
-    const options = (delegate) => ({
-      baseOptions: { modelAssetPath: MODEL, delegate },
-      runningMode: "VIDEO",
-      numFaces: 4,
-      outputFaceBlendshapes: true,
-    });
-    try {
-      landmarker = await FaceLandmarker.createFromOptions(files, options("GPU"));
-    } catch {
-      landmarker = await FaceLandmarker.createFromOptions(files, options("CPU"));
-    }
-    lips = FaceLandmarker.FACE_LANDMARKS_LIPS;
-
-    try {
-      // A second face tracker, in IMAGE mode, so we can run it on a zoomed-in
-      // crop of each person. VIDEO mode expects one continuous stream, which
-      // crops of different people (and different timestamps) would break.
-      const cropOptions = (delegate) => ({
-        baseOptions: { modelAssetPath: MODEL, delegate },
-        runningMode: "IMAGE",
-        numFaces: 1,
-        outputFaceBlendshapes: true,
-      });
-      try {
-        cropLandmarker = await FaceLandmarker.createFromOptions(files, cropOptions("GPU"));
-      } catch {
-        cropLandmarker = await FaceLandmarker.createFromOptions(files, cropOptions("CPU"));
-      }
-    } catch (err) {
-      console.error(err);
-      // No zoom-in path available; full-frame face detection still works.
-    }
-
-    try {
-      $("loading").textContent = "Loading the body tracker.";
-      const poseOptions = (delegate) => ({
-        baseOptions: { modelAssetPath: POSE_MODEL, delegate },
-        runningMode: "VIDEO",
-        numPoses: 4,
-      });
-      try {
-        poseLandmarker = await PoseLandmarker.createFromOptions(files, poseOptions("GPU"));
-      } catch {
-        poseLandmarker = await PoseLandmarker.createFromOptions(files, poseOptions("CPU"));
-      }
-      poseConnections = PoseLandmarker.POSE_CONNECTIONS;
-    } catch (err) {
-      console.error(err);
-      $("loading").textContent = "Movement and hand-over-mouth tracking couldn't load. Yawn detection will still work.";
-    }
-
-    try {
-      $("loading").textContent = "Loading the hand tracker.";
-      const handOptions = (delegate) => ({
-        baseOptions: { modelAssetPath: HAND_MODEL, delegate },
-        runningMode: "VIDEO",
-        numHands: 4,
-      });
-      try {
-        handLandmarker = await HandLandmarker.createFromOptions(files, handOptions("GPU"));
-      } catch {
-        handLandmarker = await HandLandmarker.createFromOptions(files, handOptions("CPU"));
-      }
-
-      try {
-        // A second hand tracker, in IMAGE mode, so we can zoom in on one
-        // person's hand-over-mouth area at a time (same reasoning as the
-        // face crop tracker above).
-        const handCropOptions = (delegate) => ({
-          baseOptions: { modelAssetPath: HAND_MODEL, delegate },
-          runningMode: "IMAGE",
-          numHands: 2,
-        });
-        try {
-          handCropLandmarker = await HandLandmarker.createFromOptions(files, handCropOptions("GPU"));
-        } catch {
-          handCropLandmarker = await HandLandmarker.createFromOptions(files, handCropOptions("CPU"));
-        }
-      } catch (err) {
-        console.error(err);
-        // No zoom-in path for hands; full-frame hand detection still works.
-      }
-    } catch (err) {
-      console.error(err);
-      $("loading").textContent = "Hand-over-mouth detection couldn't load. Everything else still works.";
-    }
-  } catch (err) {
-    console.error(err);
-    return fail("The face tracker couldn't load. Check your internet connection, then refresh this page.");
+    return await Class.createFromOptions(visionFiles, withDelegate("GPU"));
+  } catch {
+    return await Class.createFromOptions(visionFiles, withDelegate("CPU"));
   }
-  try {
-    $("loading").textContent = "Waiting for camera permission.";
-    await startCamera();
-  } catch (err) {
-    console.error(err);
-    return fail("The camera didn't start. Allow camera access for this page, close other apps using it, then refresh.");
-  }
-  $("intro").hidden = true;
-  $("intro").style.display = "none";
-  requestAnimationFrame(loop);
-});
-
-// Starts (or restarts, if already running) the webcam stream at the quality
-// picked in Tune it, then resizes the canvas to match whatever the camera
-// actually gave us.
-async function startCamera() {
-  if (video.srcObject) {
-    video.srcObject.getTracks().forEach((track) => track.stop());
-  }
-  const size = $("camQuality").value === "720" ? { width: 1280, height: 720 } : { width: 1920, height: 1080 };
-  video.srcObject = await navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: size.width }, height: { ideal: size.height }, facingMode: "user" },
-    audio: false,
-  });
-  await video.play();
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  $("camSize").textContent = `Camera is giving ${video.videoWidth} × ${video.videoHeight}`;
 }
 
-// Changing the quality while the camera's already running swaps the stream
-// right away. Before it's started, this just changes what Start camera uses.
-$("camQuality").addEventListener("change", () => {
-  if (!video.srcObject) return;
-  startCamera().catch((err) => console.error(err));
+// Loads everything that's stateless and so can be shared by every camera:
+// the face/hand crop landmarkers (IMAGE mode, run on a zoomed-in crop of one
+// person at a time) and the tile pose landmarker (IMAGE mode, run on one
+// section of the frame at a time, for the distant-people scan).
+async function loadSharedModels() {
+  const { FaceLandmarker, PoseLandmarker, HandLandmarker, FilesetResolver } = await import(`${BASE}/vision_bundle.mjs`);
+  visionFiles = await FilesetResolver.forVisionTasks(`${BASE}/wasm`);
+  FaceLandmarkerClass = FaceLandmarker;
+  PoseLandmarkerClass = PoseLandmarker;
+  HandLandmarkerClass = HandLandmarker;
+  lips = FaceLandmarker.FACE_LANDMARKS_LIPS;
+  poseConnections = PoseLandmarker.POSE_CONNECTIONS;
+
+  cropLandmarker = await createLandmarker(FaceLandmarker, {
+    baseOptions: { modelAssetPath: MODEL }, runningMode: "IMAGE", numFaces: 1, outputFaceBlendshapes: true,
+  });
+  handCropLandmarker = await createLandmarker(HandLandmarker, {
+    baseOptions: { modelAssetPath: HAND_MODEL }, runningMode: "IMAGE", numHands: 2,
+  });
+  poseTileLandmarker = await createLandmarker(PoseLandmarker, {
+    baseOptions: { modelAssetPath: POSE_MODELS[$("poseModel").value] }, runningMode: "IMAGE", numPoses: 4,
+  });
+}
+
+// Loads one camera's own VIDEO-mode landmarkers. These keep per-stream
+// tracking state internally, so every camera needs its own copy -- unlike
+// the shared IMAGE-mode ones above.
+async function createCameraLandmarkers() {
+  const face = await createLandmarker(FaceLandmarkerClass, {
+    baseOptions: { modelAssetPath: MODEL }, runningMode: "VIDEO", numFaces: 4, outputFaceBlendshapes: true,
+  });
+  let pose = null, hand = null;
+  try {
+    pose = await createLandmarker(PoseLandmarkerClass, {
+      baseOptions: { modelAssetPath: POSE_MODELS[$("poseModel").value] }, runningMode: "VIDEO", numPoses: 4,
+    });
+  } catch (err) {
+    console.error(err);
+  }
+  try {
+    hand = await createLandmarker(HandLandmarkerClass, {
+      baseOptions: { modelAssetPath: HAND_MODEL }, runningMode: "VIDEO", numHands: 4,
+    });
+  } catch (err) {
+    console.error(err);
+  }
+  return { face, pose, hand };
+}
+
+// Swaps to a different body tracker model (full vs. lite accuracy) while
+// cameras are already running: loads every new landmarker first, then closes
+// the old ones, so tracking doesn't stop in between.
+$("poseModel").addEventListener("change", async () => {
+  if (!visionFiles || !PoseLandmarkerClass) return; // not loaded yet, Start will use this value
+  try {
+    const modelUrl = POSE_MODELS[$("poseModel").value];
+    const newTile = await createLandmarker(PoseLandmarkerClass, {
+      baseOptions: { modelAssetPath: modelUrl }, runningMode: "IMAGE", numPoses: 4,
+    });
+    const newPerCam = await Promise.all(cameras.map(() => createLandmarker(PoseLandmarkerClass, {
+      baseOptions: { modelAssetPath: modelUrl }, runningMode: "VIDEO", numPoses: 4,
+    })));
+    const oldTile = poseTileLandmarker;
+    poseTileLandmarker = newTile;
+    oldTile?.close();
+    cameras.forEach((cam, i) => {
+      const old = cam.poseLandmarker;
+      cam.poseLandmarker = newPerCam[i];
+      old?.close();
+    });
+  } catch (err) {
+    console.error(err);
+  }
 });
 
 function fail(message) {
@@ -503,6 +569,384 @@ function fail(message) {
   $("loading").className = "error";
   $("start").disabled = false;
 }
+
+// --- device list & localStorage prefs ---------------------------------
+
+function loadCameraPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? [];
+  } catch {
+    return [];
+  }
+}
+function saveCameraPrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(cameras.map((c) => ({ deviceId: c.deviceId, quality: c.quality }))));
+  } catch {
+    // no localStorage available -- the app still works, it just won't remember cameras next time
+  }
+}
+
+// Windows Hello's infrared camera shows up as a video input too; it's not
+// useful here, so it's left out of every device list.
+async function listCameraDevices() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return devices.filter((d) => d.kind === "videoinput" && !/\bIR\b/i.test(d.label));
+}
+
+async function refreshDevices() {
+  try {
+    availableDevices = await listCameraDevices();
+  } catch (err) {
+    console.error(err);
+    availableDevices = [];
+  }
+  renderDeviceOptions();
+  updateAddButton();
+  showDeviceDebug();
+}
+navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
+
+function renderDeviceOptions() {
+  cameras.forEach((cam) => {
+    const select = cam.deviceSelect;
+    const current = cam.deviceId;
+    select.innerHTML = "";
+    availableDevices.forEach((d, i) => {
+      const opt = document.createElement("option");
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Camera ${i + 1}`;
+      opt.selected = d.deviceId === current;
+      select.appendChild(opt);
+    });
+  });
+  updateRemoveButtons();
+}
+
+function updateRemoveButtons() {
+  cameras.forEach((cam) => {
+    cam.removeBtn.hidden = cameras.length <= 1;
+  });
+}
+
+function updateAddButton() {
+  const used = new Set(cameras.map((c) => c.deviceId));
+  const hasSpare = availableDevices.some((d) => !used.has(d.deviceId));
+  $("addCamera").disabled = cameras.length >= MAX_CAMERAS || !hasSpare;
+}
+
+// --- camera panel & lifecycle -------------------------------------------
+
+function qualitySize(quality) {
+  return quality === "1080" ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+}
+
+// Waits for a video element's actual size to change (fires once a camera has
+// switched resolution), or gives up after timeoutMs so we don't hang.
+function waitForResize(video, timeoutMs) {
+  return new Promise((resolve) => {
+    const onResize = () => finish();
+    const finish = () => {
+      video.removeEventListener("resize", onResize);
+      resolve();
+    };
+    video.addEventListener("resize", onResize);
+    setTimeout(finish, timeoutMs);
+  });
+}
+
+function buildCameraPanel(id) {
+  const el = document.createElement("div");
+  el.className = "camPanel";
+  el.innerHTML = `
+    <div class="camHead">
+      <span>Camera ${id}</span>
+      <select class="camDevice"></select>
+      <select class="camQualitySel">
+        <option value="720" selected>720p (default)</option>
+        <option value="1080">1080p</option>
+      </select>
+      <button class="quiet camRemove" title="Remove camera">×</button>
+    </div>
+    <div class="stage">
+      <canvas width="1280" height="720"></canvas>
+    </div>
+    <div class="label camSize"></div>
+    <p class="camLoading" role="status"></p>
+  `;
+  const video = document.createElement("video");
+  video.playsInline = true;
+  video.muted = true;
+  el.appendChild(video);
+
+  return {
+    el,
+    video,
+    canvas: el.querySelector("canvas"),
+    stageEl: el.querySelector(".stage"),
+    deviceSelect: el.querySelector(".camDevice"),
+    qualitySelect: el.querySelector(".camQualitySel"),
+    removeBtn: el.querySelector(".camRemove"),
+    sizeEl: el.querySelector(".camSize"),
+    loadingEl: el.querySelector(".camLoading"),
+  };
+}
+
+function resizeCameraCanvas(cam) {
+  cam.canvas.width = cam.video.videoWidth;
+  cam.canvas.height = cam.video.videoHeight;
+  // The track's own label is the real name of the camera actually opened.
+  const track = cam.stream?.getVideoTracks()[0];
+  const actualId = track?.getSettings().deviceId || "";
+  cam.sizeEl.textContent = `Showing "${track?.label || "unknown"}" [${actualId.slice(0, 6)}] at ${cam.video.videoWidth} × ${cam.video.videoHeight}`;
+}
+
+// Temporary check: lists every camera Chrome reports, with a short id, so we
+// can see whether two panels really asked for different cameras.
+function showDeviceDebug() {
+  const el = $("deviceDebug");
+  if (!el) return;
+  const rows = availableDevices.map((d) => `"${d.label || "no name"}" [${d.deviceId.slice(0, 6) || "empty id"}]`);
+  const asked = cameras.map((c) => `Cam ${c.id} → [${(c.deviceId || "").slice(0, 6) || "any"}]`);
+  el.textContent = `Chrome reports: ${rows.join(", ") || "none"}. Panels asked for: ${asked.join(", ")}`;
+}
+
+async function openCameraStream(cam) {
+  const size = qualitySize(cam.quality);
+  cam.stream = await navigator.mediaDevices.getUserMedia({
+    video: {
+      deviceId: cam.deviceId ? { exact: cam.deviceId } : undefined,
+      width: { ideal: size.width },
+      height: { ideal: size.height },
+      frameRate: CAMERA_FPS,
+    },
+    audio: false,
+  });
+  cam.video.srcObject = cam.stream;
+  await cam.video.play();
+  resizeCameraCanvas(cam);
+  // Record which camera we actually got (matters if we asked for "any"), and
+  // re-read the device list now that a camera is active so names show up.
+  const asked = cam.deviceId;
+  cam.deviceId = cam.stream.getVideoTracks()[0]?.getSettings().deviceId || cam.deviceId;
+  if (asked && asked !== cam.deviceId) {
+    cam.loadingEl.textContent = "Asked for a different camera, but Chrome opened this one instead.";
+    cam.loadingEl.className = "camLoading error";
+  }
+  saveCameraPrefs();
+  await refreshDevices();
+}
+
+function resetCameraTrackingState(cam) {
+  cam.tracks = [];
+  cam.nextId = 1;
+  cam.bodyTracks = [];
+  cam.nextBodyId = 1;
+  cam.tileIndex = 0;
+  cam.tileResults = [null, null, null, null];
+  cam.lastScannedTile = null;
+  cam.lastVideoTime = -1;
+  cam.totalSpeed = 0;
+}
+
+async function addCamera(deviceId, quality) {
+  if (cameras.length >= MAX_CAMERAS) return null;
+  const id = nextCamId++;
+  const panel = buildCameraPanel(id);
+  $("camGrid").appendChild(panel.el);
+  panel.qualitySelect.value = quality;
+
+  const cam = {
+    id,
+    deviceId,
+    quality,
+    stream: null,
+    video: panel.video,
+    canvas: panel.canvas,
+    ctx: panel.canvas.getContext("2d"),
+    panelEl: panel.el,
+    stageEl: panel.stageEl,
+    deviceSelect: panel.deviceSelect,
+    qualitySelect: panel.qualitySelect,
+    removeBtn: panel.removeBtn,
+    sizeEl: panel.sizeEl,
+    loadingEl: panel.loadingEl,
+    lastVideoTime: -1,
+    tracks: [], nextId: 1,
+    bodyTracks: [], nextBodyId: 1,
+    tileIndex: 0, tileResults: [null, null, null, null], lastScannedTile: null,
+    totalSpeed: 0, lastProcessedAt: 0,
+    lastErrorAt: 0,
+    lastPeopleCount: 0, lastLead: null,
+    faceLandmarker: null, poseLandmarker: null, handLandmarker: null,
+  };
+  cameras.push(cam);
+  saveCameraPrefs();
+  renderDeviceOptions();
+  updateAddButton();
+
+  panel.deviceSelect.addEventListener("change", () => {
+    changeCameraDevice(cam, panel.deviceSelect.value).catch((err) => console.error(err));
+  });
+  panel.qualitySelect.addEventListener("change", () => {
+    changeCameraQuality(cam, panel.qualitySelect.value).catch((err) => console.error(err));
+  });
+  panel.removeBtn.addEventListener("click", () => removeCamera(cam));
+
+  try {
+    cam.loadingEl.textContent = "Loading trackers for this camera.";
+    cam.loadingEl.className = "camLoading";
+    const { face, pose, hand } = await createCameraLandmarkers();
+    cam.faceLandmarker = face;
+    cam.poseLandmarker = pose;
+    cam.handLandmarker = hand;
+  } catch (err) {
+    console.error(err);
+    cam.loadingEl.textContent = "This camera's trackers couldn't load.";
+    cam.loadingEl.className = "camLoading error";
+    return cam;
+  }
+
+  try {
+    cam.loadingEl.textContent = "Waiting for this camera.";
+    await openCameraStream(cam);
+    if (!cam.loadingEl.classList.contains("error")) cam.loadingEl.textContent = "";
+  } catch (err) {
+    console.error(err);
+    cam.loadingEl.textContent = "Couldn't open this camera. It may be busy or unplugged.";
+    cam.loadingEl.className = "camLoading error";
+  }
+  return cam;
+}
+
+function removeCamera(cam) {
+  cam.stream?.getTracks().forEach((t) => t.stop());
+  cam.panelEl.remove();
+  cameras = cameras.filter((c) => c !== cam);
+  saveCameraPrefs();
+  renderDeviceOptions();
+  updateAddButton();
+}
+
+async function changeCameraDevice(cam, deviceId) {
+  cam.stream?.getTracks().forEach((t) => t.stop());
+  await new Promise((r) => setTimeout(r, 300));
+  cam.deviceId = deviceId;
+  resetCameraTrackingState(cam);
+  try {
+    cam.loadingEl.textContent = "Waiting for this camera.";
+    cam.loadingEl.className = "camLoading";
+    await openCameraStream(cam);
+    if (!cam.loadingEl.classList.contains("error")) cam.loadingEl.textContent = "";
+  } catch (err) {
+    console.error(err);
+    cam.loadingEl.textContent = "Couldn't open this camera. It may be busy or unplugged.";
+    cam.loadingEl.className = "camLoading error";
+  }
+  saveCameraPrefs();
+  renderDeviceOptions();
+}
+
+// Changes one camera's resolution while it's already running. Adjusts the
+// existing stream in place first -- stopping and reopening it left some
+// Windows webcams released too slowly and the picture went black. Only
+// falls back to a full restart if that fails.
+async function changeCameraQuality(cam, quality) {
+  const fallback = cam.quality;
+  cam.quality = quality;
+  const size = qualitySize(quality);
+  const track = cam.stream?.getVideoTracks()[0];
+  if (!track) return;
+  try {
+    await track.applyConstraints({ width: { ideal: size.width }, height: { ideal: size.height }, frameRate: CAMERA_FPS });
+    await waitForResize(cam.video, 1500);
+    resizeCameraCanvas(cam);
+    saveCameraPrefs();
+    return;
+  } catch (err) {
+    console.error(err);
+  }
+  try {
+    cam.stream.getTracks().forEach((t) => t.stop());
+    await new Promise((r) => setTimeout(r, 300));
+    cam.stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: { exact: cam.deviceId }, width: { ideal: size.width }, height: { ideal: size.height }, frameRate: CAMERA_FPS },
+      audio: false,
+    });
+    cam.video.srcObject = cam.stream;
+    await cam.video.play();
+    resizeCameraCanvas(cam);
+  } catch (err) {
+    console.error(err);
+    cam.sizeEl.textContent = "Couldn't change quality. Reopening at the previous setting.";
+    cam.quality = fallback;
+    cam.qualitySelect.value = fallback;
+    const previousSize = qualitySize(fallback);
+    cam.stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: { exact: cam.deviceId }, width: { ideal: previousSize.width }, height: { ideal: previousSize.height }, frameRate: CAMERA_FPS },
+      audio: false,
+    });
+    cam.video.srcObject = cam.stream;
+    await cam.video.play();
+    resizeCameraCanvas(cam);
+  }
+  saveCameraPrefs();
+}
+
+$("addCamera").addEventListener("click", async () => {
+  const used = new Set(cameras.map((c) => c.deviceId));
+  const next = availableDevices.find((d) => !used.has(d.deviceId));
+  if (!next) return;
+  $("addCamera").disabled = true;
+  await addCamera(next.deviceId, "720");
+  updateAddButton();
+});
+
+$("start").addEventListener("click", async () => {
+  $("start").disabled = true;
+  ensureAudio();
+  try {
+    $("loading").textContent = "Loading the trackers. The first time can take a few seconds.";
+    await loadSharedModels();
+  } catch (err) {
+    console.error(err);
+    return fail("The trackers couldn't load. Check your internet connection, then refresh this page.");
+  }
+  try {
+    $("loading").textContent = "Waiting for camera permission.";
+    // Keep this stream running while we read the device list: with no camera
+    // active, Chrome (especially for a page opened from a file) hides the
+    // real list and reports a single nameless camera with an empty id.
+    const permissionStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    await refreshDevices();
+    permissionStream.getTracks().forEach((t) => t.stop());
+    await new Promise((r) => setTimeout(r, 300)); // let the webcam be released before reopening it
+  } catch (err) {
+    console.error(err);
+    return fail("The camera didn't start. Allow camera access for this page, close other apps using it, then refresh.");
+  }
+
+  $("introStage").hidden = true;
+  $("camGrid").hidden = false;
+  $("addCamera").hidden = false;
+
+  // Restore remembered cameras, but never the same camera twice, then top up
+  // with every other camera Chrome can see (up to MAX_CAMERAS).
+  const toCreate = [];
+  for (const s of loadCameraPrefs()) {
+    const known = s.deviceId && availableDevices.some((d) => d.deviceId === s.deviceId);
+    if (known && !toCreate.some((t) => t.deviceId === s.deviceId)) toCreate.push(s);
+  }
+  for (const d of availableDevices) {
+    if (toCreate.length >= MAX_CAMERAS) break;
+    if (!toCreate.some((t) => t.deviceId === d.deviceId)) toCreate.push({ deviceId: d.deviceId, quality: "720" });
+  }
+  for (const spec of toCreate.slice(0, MAX_CAMERAS)) {
+    await addCamera(spec.deviceId, spec.quality || "720");
+  }
+
+  requestAnimationFrame(loop);
+});
 
 function score(categories, name) {
   return categories.find((c) => c.categoryName === name)?.score ?? 0;
@@ -521,18 +965,19 @@ function mouthGap(points, vw, vh) {
   return faceDist > 0 ? mouthDist / faceDist : 0;
 }
 
-// Keeps each person's yawn timer separate by following their nose between frames.
-function matchTrack(nose, used, now) {
+// Keeps each person's yawn timer separate by following their nose between
+// frames, within one camera's own track list.
+function matchTrack(cam, nose, used, now) {
   let best = null;
   let bestDistance = 0.2;
-  for (const t of tracks) {
+  for (const t of cam.tracks) {
     if (used.has(t)) continue;
     const d = Math.hypot(t.x - nose.x, t.y - nose.y);
     if (d < bestDistance) { best = t; bestDistance = d; }
   }
   if (!best) {
-    best = { id: nextId++, start: null, lastOpen: 0, fired: false, entry: null, firedAt: 0 };
-    tracks.push(best);
+    best = { id: cam.nextId++, start: null, lastOpen: 0, fired: false, entry: null, firedAt: 0 };
+    cam.tracks.push(best);
   }
   best.x = nose.x;
   best.y = nose.y;
@@ -550,7 +995,7 @@ function endYawn(t, now) {
   t.entry = null;
 }
 
-function updateTrack(t, jaw, gap, smile, now) {
+function updateTrack(cam, t, jaw, gap, smile, now) {
   if (t.gapNormal === undefined) t.gapNormal = gap; // first gap seen becomes this person's starting "normal"
   const smiling = $("ignoreSmile").checked && smile >= SMILE_LIMIT;
   const threshold = Number($("threshold").value);
@@ -570,7 +1015,7 @@ function updateTrack(t, jaw, gap, smile, now) {
   t.smiling = smiling && (jaw >= threshold || rise >= gapThreshold);
   if (t.start !== null && !t.fired && t.held >= Number($("holdSeconds").value) * 1000) {
     t.fired = true;
-    t.entry = tryYawn(`face ${t.id}`, now);
+    t.entry = tryYawn(`camera ${cam.id}, face ${t.id}`, now, cam);
   }
   t.state = t.fired ? "yawn" : t.start !== null ? "opening" : "idle";
   t.gapRise = rise;
@@ -584,25 +1029,30 @@ function updateTrack(t, jaw, gap, smile, now) {
 
 // Skips counting a yawn that's too close after the last one, so a cover-the-mouth
 // yawn and a wide-open-mouth yawn from the same person don't both get counted.
-function tryYawn(label, now) {
+// This merge window is shared across every camera.
+function tryYawn(label, now, cam) {
   if (now - lastYawnAt < YAWN_MERGE_MS) return null;
   lastYawnAt = now;
-  return recordYawn(label);
+  return recordYawn(label, cam);
 }
 
-function recordYawn(label) {
+function recordYawn(label, cam) {
   total += 1;
   $("count").textContent = total;
+  sendArduino("Y"); // bubbles + a light pulse on the Arduino
   awakeTarget = clamp(awakeTarget - Number($("yawnStep").value), 0, 100);
   $("empty")?.remove();
   const li = document.createElement("li");
   li.textContent = `#${total} at ${new Date().toLocaleTimeString()}, ${label}`;
   $("log").prepend(li);
-  $("stage").classList.add("flash");
+  flashPanel?.classList.remove("flash");
+  flashPanel = cam ? cam.stageEl : null;
+  flashPanel?.classList.add("flash");
   $("banner").hidden = false;
   clearTimeout(flashTimer);
   flashTimer = setTimeout(() => {
-    $("stage").classList.remove("flash");
+    flashPanel?.classList.remove("flash");
+    flashPanel = null;
     $("banner").hidden = true;
   }, 1200);
   if ($("beep").checked && audio) {
@@ -619,9 +1069,10 @@ function recordYawn(label) {
   return li;
 }
 
-function drawFace(points, t, jaw, rise) {
-  const w = canvas.width;
-  const h = canvas.height;
+function drawFace(cam, points, t, jaw, rise) {
+  const ctx = cam.ctx;
+  const w = cam.canvas.width;
+  const h = cam.canvas.height;
   const color = COLORS[t.state];
   const X = (p) => (1 - p.x) * w;   // Mirrored so the view behaves like a mirror.
   const Y = (p) => p.y * h;
@@ -641,7 +1092,7 @@ function drawFace(points, t, jaw, rise) {
   }
   ctx.stroke();
 
-  const text = `Face ${t.id}  jaw ${jaw.toFixed(2)}  gap ${rise >= 0 ? "+" : ""}${rise.toFixed(2)}`;
+  const text = `Cam ${cam.id} · Face ${t.id}  jaw ${jaw.toFixed(2)}  gap ${rise >= 0 ? "+" : ""}${rise.toFixed(2)}`;
   ctx.font = `600 ${22 * unit}px system-ui, sans-serif`;
   const labelHeight = 32 * unit;
   const labelTop = Math.max(0, top - labelHeight);
@@ -680,19 +1131,19 @@ function showReadout(lead) {
     t.smiling ? "Big smile, not counted" : "Face found, mouth closed";
 }
 
-// Keeps each person's movement and cover state separate, matched by shoulder midpoint
-// (works for seated or upper-body-only people, unlike matching by hips).
-function matchBodyTrack(shoulder, used, now) {
+// Keeps each person's movement and cover state separate, matched by shoulder
+// midpoint, within one camera's own body track list.
+function matchBodyTrack(cam, shoulder, used, now) {
   let best = null;
   let bestDistance = 0.2;
-  for (const t of bodyTracks) {
+  for (const t of cam.bodyTracks) {
     if (used.has(t)) continue;
     const d = Math.hypot(t.x - shoulder.x, t.y - shoulder.y);
     if (d < bestDistance) { best = t; bestDistance = d; }
   }
   if (!best) {
-    best = { id: nextBodyId++, speed: 0, coverStart: null, coverLast: 0, coverFired: false, covered: false };
-    bodyTracks.push(best);
+    best = { id: cam.nextBodyId++, speed: 0, coverStart: null, coverLast: 0, coverFired: false, covered: false };
+    cam.bodyTracks.push(best);
   }
   best.x = shoulder.x;
   best.y = shoulder.y;
@@ -702,8 +1153,10 @@ function matchBodyTrack(shoulder, used, now) {
 }
 
 // Measures how much one person is moving, as an average of a handful of
-// landmarks' positions changing between frames, scaled by their shoulder width.
-function updateMovement(t, points, now) {
+// landmarks' positions changing between frames, scaled by their shoulder
+// width. maxDt is generous because with several cameras round-robining,
+// each person is only re-measured every few frames.
+function updateMovement(t, points, now, maxDt = 0.6) {
   const POINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
   const shoulderL = points[11], shoulderR = points[12];
   const scale = Math.hypot(shoulderL.x - shoulderR.x, shoulderL.y - shoulderR.y);
@@ -712,7 +1165,7 @@ function updateMovement(t, points, now) {
   const dt = t.prevTime ? (now - t.prevTime) / 1000 : Infinity;
 
   t.speed = 0;
-  if (shouldersOk && t.prev && dt <= 0.25) {
+  if (shouldersOk && t.prev && dt <= maxDt) {
     const diffs = [];
     for (let i = 0; i < curr.length; i++) {
       if (curr[i].v >= 0.5 && t.prev[i].v >= 0.5) {
@@ -735,15 +1188,53 @@ function showMovement(scoreValue) {
   $("movementFill").style.background = scoreValue > Number($("moveThreshold").value) ? MOVE_COLOR : COLORS.idle;
 }
 
+// Smooths the shared "energy" value toward the sum of every camera's latest
+// movement total, using real elapsed time, then updates the meter and (if
+// above threshold) nudges Awake up. A camera's total is dropped from the sum
+// if it hasn't been processed in over a second (e.g. it's stuck or removed).
+function updateRoomMovement(now) {
+  const dt = Math.min((now - lastRoomMoveAt) / 1000, 0.25);
+  lastRoomMoveAt = now;
+  const total = cameras.reduce((sum, c) => now - c.lastProcessedAt <= 1000 ? sum + c.totalSpeed : sum, 0);
+  energy += (total - energy) * (1 - Math.exp(-dt / 0.6));
+  const movementScore = Math.min(energy / MOVEMENT_FULL, 1) * 100;
+  showMovement(movementScore);
+
+  const moveThreshold = Number($("moveThreshold").value);
+  if (movementScore > moveThreshold) {
+    awakeTarget = clamp(awakeTarget + (movementScore - moveThreshold) * Number($("moveRate").value) * dt, 0, 100);
+  }
+}
+
+function updatePeopleCount() {
+  $("peopleCount").textContent = cameras.reduce((sum, c) => sum + c.lastPeopleCount, 0);
+}
+
+// The side readout shows whichever face, across every camera, is closest to
+// triggering a yawn right now.
+function updateLeadReadout() {
+  let lead = null;
+  cameras.forEach((c) => {
+    if (c.lastLead && (!lead || c.lastLead.score > lead.score)) lead = c.lastLead;
+  });
+  showReadout(lead);
+}
+
 // Quick pre-filter using the pose model's own (rough) hand points, so we only
 // bother running the slower, more accurate hand tracker when something's close.
 function handNearMouth(points) {
-  const shoulderL = points[11], shoulderR = points[12];
-  const shouldersOk = (shoulderL.visibility ?? 1) >= 0.5 && (shoulderR.visibility ?? 1) >= 0.5;
+  const seen = (p) => (p.visibility ?? 1) >= 0.5;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const mouth = { x: (points[9].x + points[10].x) / 2, y: (points[9].y + points[10].y) / 2 };
-  const scale = Math.hypot(shoulderL.x - shoulderR.x, shoulderL.y - shoulderR.y);
+  // The ruler for "near" is shoulder width. Close to the camera the shoulders are
+  // often cut off, so fall back to head size: shoulders are roughly 2.5x the
+  // ear-to-ear distance, or about 4x the distance between the outer eye corners.
+  let scale = null;
+  if (seen(points[11]) && seen(points[12])) scale = dist(points[11], points[12]);
+  else if (seen(points[7]) && seen(points[8])) scale = 2.5 * dist(points[7], points[8]);
+  else if (seen(points[3]) && seen(points[6])) scale = 4 * dist(points[3], points[6]);
   const handPoints = [15, 17, 19, 21, 16, 18, 20, 22].map((i) => points[i]);
-  const near = shouldersOk && handPoints.some((p) =>
+  const near = scale !== null && handPoints.some((p) =>
     (p.visibility ?? 1) >= 0.5 && Math.hypot(p.x - mouth.x, p.y - mouth.y) <= COVER_DISTANCE * scale);
   return { near, mouth, scale };
 }
@@ -791,7 +1282,7 @@ function handCoversPoint(pt, handPx) {
 
 // Watches one person's mouth against the real hand tracker's finger shapes, so a
 // cover only counts when a hand's actual shape overlaps the mouth, not just gets close.
-function updateCover(t, points, near, mouth, scale, hands, now, vw, vh) {
+function updateCover(cam, t, points, near, mouth, scale, hands, now, vw, vh) {
   const cornerA = points[9], cornerB = points[10];
   const toPx = (p) => ({ x: p.x * vw, y: p.y * vh });
   const handsPx = hands.map((hand) => hand.map(toPx));
@@ -820,13 +1311,14 @@ function updateCover(t, points, near, mouth, scale, hands, now, vw, vh) {
   }
   if (t.coverStart !== null && !t.coverFired && now - t.coverStart >= Number($("coverSeconds").value) * 1000) {
     t.coverFired = true;
-    tryYawn(`person ${t.id}, hand over mouth`, now);
+    tryYawn(`camera ${cam.id}, person ${t.id}, hand over mouth`, now, cam);
   }
 }
 
-function drawBody(points, t, now) {
-  const w = canvas.width;
-  const h = canvas.height;
+function drawBody(cam, points, t, now) {
+  const ctx = cam.ctx;
+  const w = cam.canvas.width;
+  const h = cam.canvas.height;
   const moving = (t.speed / MOVEMENT_FULL) * 100 > Number($("moveThreshold").value);
   const color = moving ? MOVE_COLOR : COLORS.idle;
   const X = (p) => (1 - p.x) * w;   // Mirrored so the view behaves like a mirror.
@@ -904,17 +1396,98 @@ function drawBody(points, t, now) {
   }
 }
 
-function trackBodies(result, now, headBoxesAligned, vw, vh) {
-  const dt = Math.min((now - lastMoveAt) / 1000, 0.25);
-  lastMoveAt = now;
+// The 4 overlapping sections we scan one-at-a-time for distant people, in
+// pixel coordinates for the current video size.
+function getTiles(vw, vh) {
+  const tw = 0.6 * vw, th = 0.6 * vh;
+  const xs = [0, 0.4 * vw], ys = [0, 0.4 * vh];
+  const tiles = [];
+  for (const ty of ys) for (const tx of xs) tiles.push({ x: tx, y: ty, w: tw, h: th });
+  return tiles;
+}
 
+// Scans one tile of one camera's frame this tick (rotating through all 4 for
+// that camera, so each is checked roughly every 4th time it's processed) at
+// full native resolution, and maps its results back into normal full-frame
+// coordinates. Returns the tile's index, or -1 if there's no tile landmarker.
+function scanPoseTile(cam, now, vw, vh) {
+  if (!poseTileLandmarker) { cam.lastScannedTile = null; return -1; }
+  const tiles = getTiles(vw, vh);
+  const i = cam.tileIndex;
+  cam.tileIndex = (cam.tileIndex + 1) % tiles.length;
+  const tile = tiles[i];
+  cam.lastScannedTile = tile;
+
+  const tw = Math.round(tile.w), th = Math.round(tile.h);
+  if (tileCanvasW !== tw || tileCanvasH !== th) {
+    tileCanvasW = tw;
+    tileCanvasH = th;
+    tileCanvas.width = tw;
+    tileCanvas.height = th;
+  }
+  tileCtx.drawImage(cam.video, tile.x, tile.y, tile.w, tile.h, 0, 0, tw, th);
+  const result = poseTileLandmarker.detect(tileCanvas);
+  cam.tileResults[i] = {
+    timestamp: now,
+    landmarks: result.landmarks.map((points) => points.map((p) => ({
+      x: (tile.x + p.x * tile.w) / vw,
+      y: (tile.y + p.y * tile.h) / vh,
+      z: p.z,
+      visibility: p.visibility,
+    }))),
+  };
+  return i;
+}
+
+// Shoulder midpoint and width (normalized), used to tell two detected people apart.
+function personShoulder(points) {
+  const l = points[11], r = points[12];
+  return { mid: { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 }, width: Math.hypot(l.x - r.x, l.y - r.y) };
+}
+
+// Whether `points` is close enough to someone already in `people` that it's
+// almost certainly the same person seen twice (once full-frame, once in a tile).
+function isDuplicatePerson(points, people) {
+  const { mid, width } = personShoulder(points);
+  return people.some((person) => {
+    const other = personShoulder(person.points);
+    const d = Math.hypot(mid.x - other.mid.x, mid.y - other.mid.y);
+    return d < 0.04 || d < 0.5 * width;
+  });
+}
+
+// Combines one camera's full-frame pose result with its tile scans into one
+// people list: full-frame people first, then any tile-found people who
+// aren't already covered by a full-frame (or an already-added tile) person.
+function buildPeople(cam, poseResult, now, scannedTile) {
+  const people = (poseResult?.landmarks ?? []).map((points) => ({ points, source: "full", fresh: true }));
+  cam.tileResults.forEach((entry, i) => {
+    if (!entry || now - entry.timestamp > 600) return;
+    entry.landmarks.forEach((points) => {
+      if (isDuplicatePerson(points, people)) return;
+      people.push({ points, source: "tile", fresh: i === scannedTile });
+    });
+  });
+  return people;
+}
+
+// Takes this tick's merged people list for one camera (full-frame pose + any
+// distant people found by the tile scan) and updates movement, hand-over-
+// mouth, and the stick-figure drawing for each of them. Stores the camera's
+// movement total for the shared room-movement meter to pick up.
+function trackBodies(cam, people, now, headBoxesAligned, vw, vh) {
   const used = new Set();
   let totalSpeed = 0;
-  const people = result.landmarks.map((points, i) => {
+  const tracked = people.map((person, i) => {
+    const points = person.points;
     const shoulderL = points[11], shoulderR = points[12];
     const shoulder = { x: (shoulderL.x + shoulderR.x) / 2, y: (shoulderL.y + shoulderR.y) / 2 };
-    const track = matchBodyTrack(shoulder, used, now);
-    updateMovement(track, points, now);
+    const track = matchBodyTrack(cam, shoulder, used, now);
+    // A tile person who wasn't just re-scanned this tick keeps their last
+    // known speed instead of recomputing it from a stale comparison.
+    if (person.fresh) {
+      updateMovement(track, points, now);
+    }
     totalSpeed += track.speed;
     return { points, track, headBox: headBoxesAligned[i], ...handNearMouth(points) };
   });
@@ -925,40 +1498,34 @@ function trackBodies(result, now, headBoxesAligned, vw, vh) {
   // no usable head box fall back to one shared full-frame hand pass.
   let fallbackHands = null;
   const activeHandBoxes = [];
-  people.forEach((p) => {
+  tracked.forEach((p) => {
     if (!p.near) { p.hands = []; return; }
     const box = p.headBox ? growBox(p.headBox, 1.5, vw, vh) : null;
     if (box && handCropLandmarker) {
       activeHandBoxes.push(box);
-      cropCtx.drawImage(video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
+      cropCtx.drawImage(cam.video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
       const cropResult = handCropLandmarker.detect(cropCanvas);
       p.hands = cropResult.landmarks.map((hand) => hand.map((pt) => ({
         x: (box.x + pt.x * box.size) / vw,
         y: (box.y + pt.y * box.size) / vh,
       })));
     } else {
-      fallbackHands ??= handLandmarker ? handLandmarker.detectForVideo(video, now).landmarks : [];
+      fallbackHands ??= cam.handLandmarker ? cam.handLandmarker.detectForVideo(cam.video, now).landmarks : [];
       p.hands = fallbackHands;
     }
   });
 
-  people.forEach(({ points, track, near, mouth, scale, hands }) => {
-    updateCover(track, points, near, mouth, scale, hands, now, vw, vh);
-    drawBody(points, track, now);
+  tracked.forEach(({ points, track, near, mouth, scale, hands }) => {
+    updateCover(cam, track, points, near, mouth, scale, hands, now, vw, vh);
+    drawBody(cam, points, track, now);
   });
-  bodyTracks = bodyTracks.filter((t) => now - t.seen <= forgetWindow());
+  cam.bodyTracks = cam.bodyTracks.filter((t) => now - t.seen <= forgetWindow());
   if ($("showZoom").checked) {
-    drawZoomBoxes(activeHandBoxes, HAND_BOX_COLOR);
+    drawZoomBoxes(cam, activeHandBoxes, HAND_BOX_COLOR);
   }
 
-  energy += (totalSpeed - energy) * (1 - Math.exp(-dt / 0.6));
-  const movementScore = Math.min(energy / MOVEMENT_FULL, 1) * 100;
-  showMovement(movementScore);
-
-  const moveThreshold = Number($("moveThreshold").value);
-  if (movementScore > moveThreshold) {
-    awakeTarget = clamp(awakeTarget + (movementScore - moveThreshold) * Number($("moveRate").value) * dt, 0, 100);
-  }
+  cam.totalSpeed = totalSpeed;
+  cam.lastProcessedAt = now;
 }
 
 // Roughly where one person's head is, from the body tracker's face points
@@ -1003,8 +1570,9 @@ function growBox(box, factor, vw, vh) {
 }
 
 // Draws each box as a dashed outline, mirrored like everything else.
-function drawZoomBoxes(boxes, color) {
-  const w = canvas.width;
+function drawZoomBoxes(cam, boxes, color) {
+  const ctx = cam.ctx;
+  const w = cam.canvas.width;
   const unit = w / 1280;
   ctx.save();
   ctx.setLineDash([6 * unit, 6 * unit]);
@@ -1014,79 +1582,157 @@ function drawZoomBoxes(boxes, color) {
   ctx.restore();
 }
 
+// Faintly outlines the section currently being scanned for distant people,
+// so it's visible that the scan is rotating around the frame.
+function drawTileOutline(cam, tile) {
+  const ctx = cam.ctx;
+  const w = cam.canvas.width;
+  const unit = w / 1280;
+  ctx.save();
+  ctx.setLineDash([3 * unit, 3 * unit]);
+  ctx.strokeStyle = "rgba(160,160,160,0.4)";
+  ctx.lineWidth = 1 * unit;
+  ctx.strokeRect(w - (tile.x + tile.w), tile.y, tile.w, tile.h);
+  ctx.restore();
+}
+
+// Picks the next camera (in rotation) that has a frame it hasn't processed
+// yet. With N cameras, each one gets processed roughly every Nth tick.
+function pickNextCameraWithFrame() {
+  for (let n = 0; n < cameras.length; n++) {
+    const idx = (rrIndex + n) % cameras.length;
+    const cam = cameras[idx];
+    if (cam.video.readyState >= 2 && cam.video.currentTime !== cam.lastVideoTime) {
+      rrIndex = (idx + 1) % cameras.length;
+      return cam;
+    }
+  }
+  return null;
+}
+
+// Draws and runs detection for exactly one camera's newest frame. Other
+// cameras simply keep showing whatever they last drew.
+function processCamera(cam, now) {
+  cam.lastVideoTime = cam.video.currentTime;
+  const vw = cam.video.videoWidth, vh = cam.video.videoHeight;
+
+  // Draw the picture first, so an error in detection below never leaves a
+  // black screen -- worst case, this camera just skips a tick.
+  cam.ctx.save();
+  cam.ctx.translate(cam.canvas.width, 0);
+  cam.ctx.scale(-1, 1);
+  cam.ctx.drawImage(cam.video, 0, 0, cam.canvas.width, cam.canvas.height);
+  cam.ctx.restore();
+
+  try {
+    // Pose runs first, both full-frame and one rotating section (for distant
+    // people); the head boxes below, and the movement/hand stuff later on,
+    // all reuse these results instead of detecting again.
+    const poseResult = cam.poseLandmarker ? cam.poseLandmarker.detectForVideo(cam.video, now) : null;
+    const scannedTile = scanPoseTile(cam, now, vw, vh);
+    const people = buildPeople(cam, poseResult, now, scannedTile);
+    cam.lastPeopleCount = people.length;
+
+    // Kept index-aligned with `people` so trackBodies can look up a person's
+    // own head box by their index in that list.
+    const headBoxesAligned = people.map((p) => headBox(p.points, vw, vh));
+    const headBoxes = headBoxesAligned.filter(Boolean);
+
+    // If we have usable head boxes, zoom in on each one and detect faces on
+    // the crop (full size, so a distant face isn't just a handful of
+    // pixels), then also run one full-frame pass to catch anyone pose
+    // missed entirely. If pose found nobody, just use the full-frame pass.
+    let faces;
+    if (cropLandmarker && headBoxes.length) {
+      const cropFaces = headBoxes.map((box) => {
+        cropCtx.drawImage(cam.video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
+        const result = cropLandmarker.detect(cropCanvas);
+        const points = result.faceLandmarks[0];
+        if (!points) return null;
+        const mapped = points.map((p) => ({
+          x: (box.x + p.x * box.size) / vw,
+          y: (box.y + p.y * box.size) / vh,
+          z: p.z,
+        }));
+        return { points: mapped, categories: result.faceBlendshapes[0]?.categories ?? [] };
+      }).filter(Boolean);
+
+      const fullResult = cam.faceLandmarker.detectForVideo(cam.video, now);
+      const extraFaces = fullResult.faceLandmarks.map((points, i) => ({
+        points,
+        categories: fullResult.faceBlendshapes[i]?.categories ?? [],
+      })).filter((face) => {
+        const nose = face.points[1];
+        const insideBox = headBoxes.some((box) => {
+          const nx = nose.x * vw, ny = nose.y * vh;
+          return nx >= box.x && nx <= box.x + box.size && ny >= box.y && ny <= box.y + box.size;
+        });
+        const nearCropFace = cropFaces.some((cf) => Math.hypot(cf.points[1].x - nose.x, cf.points[1].y - nose.y) < 0.04);
+        return !insideBox && !nearCropFace;
+      });
+      faces = cropFaces.concat(extraFaces);
+    } else {
+      const result = cam.faceLandmarker.detectForVideo(cam.video, now);
+      faces = result.faceLandmarks.map((points, i) => ({
+        points,
+        categories: result.faceBlendshapes[i]?.categories ?? [],
+      }));
+    }
+
+    const used = new Set();
+    let lead = null;
+    faces.forEach(({ points, categories }) => {
+      const jaw = score(categories, "jawOpen");
+      const gap = mouthGap(points, vw, vh);
+      const smile = (score(categories, "mouthSmileLeft") + score(categories, "mouthSmileRight")) / 2;
+      const track = matchTrack(cam, points[1], used, now);
+      updateTrack(cam, track, jaw, gap, smile, now);
+      drawFace(cam, points, track, jaw, track.gapRise);
+      const leadScore = Math.max(jaw / Number($("threshold").value), track.gapRise / Number($("gapThreshold").value));
+      if (!lead || leadScore > lead.score) lead = { track, jaw, rise: track.gapRise, score: leadScore };
+    });
+
+    cam.tracks = cam.tracks.filter((t) => {
+      if (now - t.seen <= forgetWindow()) return true;
+      endYawn(t, now);
+      return false;
+    });
+    cam.lastLead = lead;
+
+    if (cam.poseLandmarker) {
+      trackBodies(cam, people, now, headBoxesAligned, vw, vh);
+    } else {
+      cam.totalSpeed = 0;
+    }
+    if ($("showZoom").checked) {
+      const fullBoxes = [], tileBoxes = [];
+      headBoxesAligned.forEach((box, i) => {
+        if (!box) return;
+        (people[i].source === "tile" ? tileBoxes : fullBoxes).push(box);
+      });
+      drawZoomBoxes(cam, fullBoxes, COLORS.idle);
+      drawZoomBoxes(cam, tileBoxes, "#ffb347");
+      if (cam.lastScannedTile) drawTileOutline(cam, cam.lastScannedTile);
+    }
+  } catch (err) {
+    if (now - cam.lastErrorAt > 1000) {
+      console.error(err);
+      cam.lastErrorAt = now;
+    }
+  }
+}
+
 function loop() {
   requestAnimationFrame(loop);
-  if (video.currentTime === lastVideoTime) return;
-  lastVideoTime = video.currentTime;
-
   const now = performance.now();
-  const vw = video.videoWidth, vh = video.videoHeight;
 
-  // Pose runs first each frame; the head boxes below, and the movement/hand
-  // stuff later on, all reuse this same result instead of detecting twice.
-  const poseResult = poseLandmarker ? poseLandmarker.detectForVideo(video, now) : null;
-  // Kept index-aligned with poseResult.landmarks (nulls included) so trackBodies
-  // can look up a person's own head box by their pose index.
-  const headBoxesAligned = poseResult ? poseResult.landmarks.map((points) => headBox(points, vw, vh)) : [];
-  const headBoxes = headBoxesAligned.filter(Boolean);
-
-  // If we have usable head boxes, zoom in on each one and detect faces on the
-  // crop (full size, so a distant face isn't just a handful of pixels).
-  // Otherwise, fall back to the plain full-frame detector.
-  let faces;
-  if (cropLandmarker && headBoxes.length) {
-    faces = headBoxes.map((box) => {
-      cropCtx.drawImage(video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
-      const result = cropLandmarker.detect(cropCanvas);
-      const points = result.faceLandmarks[0];
-      if (!points) return null;
-      const mapped = points.map((p) => ({
-        x: (box.x + p.x * box.size) / vw,
-        y: (box.y + p.y * box.size) / vh,
-        z: p.z,
-      }));
-      return { points: mapped, categories: result.faceBlendshapes[0]?.categories ?? [] };
-    }).filter(Boolean);
-  } else {
-    const result = landmarker.detectForVideo(video, now);
-    faces = result.faceLandmarks.map((points, i) => ({
-      points,
-      categories: result.faceBlendshapes[i]?.categories ?? [],
-    }));
+  if (cameras.length) {
+    const cam = pickNextCameraWithFrame();
+    if (cam) processCamera(cam, now);
   }
-
-  ctx.save();
-  ctx.translate(canvas.width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  ctx.restore();
-
-  const used = new Set();
-  let lead = null;
-  faces.forEach(({ points, categories }) => {
-    const jaw = score(categories, "jawOpen");
-    const gap = mouthGap(points, vw, vh);
-    const smile = (score(categories, "mouthSmileLeft") + score(categories, "mouthSmileRight")) / 2;
-    const track = matchTrack(points[1], used, now);
-    updateTrack(track, jaw, gap, smile, now);
-    drawFace(points, track, jaw, track.gapRise);
-    const leadScore = Math.max(jaw / Number($("threshold").value), track.gapRise / Number($("gapThreshold").value));
-    if (!lead || leadScore > lead.score) lead = { track, jaw, rise: track.gapRise, score: leadScore };
-  });
-
-  tracks = tracks.filter((t) => {
-    if (now - t.seen <= forgetWindow()) return true;
-    endYawn(t, now);
-    return false;
-  });
-  showReadout(lead);
-
-  if (poseResult) {
-    trackBodies(poseResult, now, headBoxesAligned, vw, vh);
-  }
-  if ($("showZoom").checked) {
-    drawZoomBoxes(headBoxes, COLORS.idle);
-  }
+  updateRoomMovement(now);
+  updatePeopleCount();
+  updateLeadReadout();
 }
 </script>
 </body>
