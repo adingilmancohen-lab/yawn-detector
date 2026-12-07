@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yawn Overlay</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { font: 13px/1.4 system-ui, sans-serif; color: #e8e4ee; }
+
+  /* Everything inside #stage is the light that lands on the wooden piece.
+     Calibration (K) warps this whole box onto the piece's four corners. */
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: #000; }
+  #stage canvas { display: block; }
+
+  /* The panel and the corner handles sit outside #stage, so they are never warped. */
+  #help { position: fixed; left: 12px; bottom: 12px; width: 300px; padding: 10px 12px;
+          background: rgba(10, 10, 14, 0.88); border: 1px solid #3a3446; border-radius: 8px; }
+  #help b { color: #fff; }
+  #help .keys { margin-bottom: 6px; }
+  #help .status { margin-top: 6px; color: #9d95ad; }
+  #help label { display: grid; grid-template-columns: 112px 1fr 42px; align-items: center; gap: 6px; margin: 2px 0; }
+  #help input[type=range] { width: 100%; }
+  #help .val { text-align: right; color: #b9b0c9; font-variant-numeric: tabular-nums; }
+  #help button { margin-top: 4px; font: inherit; }
+  .handle { position: fixed; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%;
+            border: 3px solid #fff; background: rgba(255, 80, 120, 0.6); cursor: grab; z-index: 10;
+            color: #fff; font: bold 13px/22px system-ui, sans-serif; text-align: center; }
+  .handle::after { content: attr(data-n); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="help">
+  <div class="keys">
+    <b>Y</b> fake a yawn &nbsp; <b>Up/Down</b> awake level<br>
+    <b>T</b> test pattern &nbsp; <b>M</b> memory &nbsp; <b>P</b> plate / rectangle<br>
+    <b>C</b> colors: frosted gradient / lamp<br>
+    <b>E</b> which end moves (right / left / both)<br>
+    <b>O</b> turn a quarter (rectangle only)<br>
+    <b>K</b> calibrate: corners 1-4 on the corner squares, <b>R</b> resets<br>
+    <b>W</b> wood preview (laptop only) &nbsp; <b>F</b> fullscreen &nbsp; <b>H</b> hide<br>
+  </div>
+  <div id="sliders"></div>
+  <button id="defaults">Reset sliders</button>
+  <div class="status" id="status"></div>
+</div>
+
+<script src="../projection/libs/p5.min.js"></script>
+<script src="../projection/calib.js"></script>
+<script src="sketch.js"></script>
+</body>
+</html>

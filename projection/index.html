@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yawn Wall</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { font: 14px/1.4 system-ui, sans-serif; color: #e8e4ee; }
+
+  /* Everything inside #stage is what the projector shows. Calibration warps
+     this whole box with a CSS perspective transform (see calib.js). */
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: #000; }
+  #stage canvas { display: block; }
+
+  /* Tug-of-war bar, after the teammate's render. */
+  #bar { position: absolute; right: 3%; top: 38%; width: 17%; min-width: 160px; padding: 14px 16px 16px;
+         background: rgba(18, 16, 24, 0.88); border-radius: 10px; }
+  #bar .label { display: flex; justify-content: space-between; font-size: 12px; color: #b9b0c9; margin-bottom: 8px; }
+  #bar .track { position: relative; height: 10px; border-radius: 5px;
+                background: linear-gradient(90deg, #7a5cff, #f3c69a); }
+  #bar .marker { position: absolute; top: -5px; width: 4px; height: 20px; margin-left: -2px; border-radius: 2px; background: #fff; }
+  #bar .count { margin-top: 8px; font-size: 12px; color: #b9b0c9; text-align: center; }
+
+  /* Help and calibration handles sit outside #stage, so they are never warped. */
+  #help { position: fixed; left: 16px; bottom: 16px; padding: 12px 14px; max-width: 360px;
+          background: rgba(10, 10, 14, 0.85); border: 1px solid #3a3446; border-radius: 8px; }
+  #help b { color: #fff; }
+  #help .status { margin-top: 6px; color: #9d95ad; }
+  .handle { position: fixed; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%;
+            border: 3px solid #fff; background: rgba(255, 80, 120, 0.6); cursor: grab; z-index: 10; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="bar">
+    <div class="label"><span>sleepy</span><span>tug of war</span><span>awake</span></div>
+    <div class="track"><div class="marker" id="marker"></div></div>
+    <div class="count" id="count">0 yawns</div>
+  </div>
+</div>
+
+<div id="help">
+  <b>Y</b> fake a yawn &nbsp; <b>C</b> fake a clap<br>
+  <b>L</b> switch layers (shape + light / light only)<br>
+  <b>B</b> show or hide the bar &nbsp; <b>F</b> fullscreen<br>
+  <b>K</b> calibrate: drag the 4 corners onto the board, <b>R</b> resets them<br>
+  <b>H</b> hide this help
+  <div class="status" id="status"></div>
+</div>
+
+<script src="libs/p5.min.js"></script>
+<script src="calib.js"></script>
+<script src="sketch.js"></script>
+</body>
+</html>

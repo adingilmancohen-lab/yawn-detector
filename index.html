@@ -186,6 +186,13 @@
 </main>
 
 <script type="module">
+// Yawn room link (Xin, 2026-12-07): each counted yawn and the awake level are
+// also sent on the browser channel "yawn-room", for the projector overlay
+// (overlay/) and the Yawn Wall (projection/). Those pages must be open in the
+// same browser, from the same local server. Nothing else in the detector changes.
+const yawnRoom = new BroadcastChannel("yawn-room");
+// Repeat the awake level every second, so a page opened later catches up.
+setInterval(() => yawnRoom.postMessage({ type: "awake", value: Number($("awake").value) }), 1000);
 const VERSION = "0.10.14";
 const BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`;
 const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
@@ -430,6 +437,7 @@ $("connectArduino").addEventListener("click", async () => {
 
 function applyAwake(level) {
   $("awakeValue").textContent = `Awake ${Math.round(level)}%`;
+  yawnRoom.postMessage({ type: "awake", value: level });   // tell the overlay and the wall
   sendAwakeToArduino(level);
   const t = level / 100;
   // Color stops: asleep = dim deep red, halfway = warm orange, awake = warm white.
@@ -1040,6 +1048,7 @@ function recordYawn(label, cam) {
   total += 1;
   $("count").textContent = total;
   sendArduino("Y"); // bubbles + a light pulse on the Arduino
+  yawnRoom.postMessage({ type: "yawn", label });   // tell the overlay and the wall
   awakeTarget = clamp(awakeTarget - Number($("yawnStep").value), 0, 100);
   $("empty")?.remove();
   const li = document.createElement("li");
