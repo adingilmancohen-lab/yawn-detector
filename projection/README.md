@@ -18,7 +18,9 @@ python3 -m http.server 8000
 ```
 
 Then open `http://localhost:8000/projection/` in Chrome. Plug the projector in
-with the HDMI cable, drag the window onto the projector's screen, press **F**.
+with the HDMI cable, drag the window onto the projector's screen, press **F**,
+then **K** and click the board's four corners in order (top-left, top-right,
+bottom-right, bottom-left), arrows to nudge, **Enter** when done.
 
 If the Mac asks what to show on the projector, choose **Extended Display**, not
 Entire Screen. Mirroring puts the laptop screen on the wall (camera view, help

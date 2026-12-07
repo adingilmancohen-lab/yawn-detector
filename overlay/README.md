@@ -1,4 +1,4 @@
-# Yawn Overlay: light for the wooden breathing piece (v1.5, 2026-12-07)
+# Yawn Overlay: light for the wooden breathing piece (v1.6, 2026-12-07)
 
 Soft light projected onto the team's piece: 14 plywood strips that two servos
 bulge as the room gets sleepier and flatten as people move (Adin's
@@ -69,13 +69,15 @@ Measured from the laser-cut file `bending_plate.ai` (30 x 18 inch artboard):
 - 14 strips, each 2.69 cm wide (37.7 cm across all of them), in a stepped oval.
 - Strip lengths from the outside in: 23.6, 42.0, 49.2, 53.2, 56.4, 58.8 and
   60.4 cm, then the same in reverse. Every strip is centered on one line.
-- Four 2 cm squares near the plate's corners, centered 63.6 x 39.7 cm apart.
-  **Calibration uses their centers.** Four more squares sit along the long edges.
+- Eight 2 cm squares (holes for the axles): four near the plate's corners and
+  four along the long edges. **Calibration uses the inner corners of the four
+  corner squares** (the corner nearest the plate's middle), 61.6 x 37.7 cm
+  apart. They line up with the top edge of the first strip and the bottom edge
+  of the last one. Exact values from the file's vector paths.
 - The sheet is 68.4 x 45.4 cm.
 
-Light falls only on the strips, with about 5 mm of soft edge, and the base
-stays dark. If the corner squares are hidden on the built piece, calibrate on
-the sheet's outer corners instead: in `sketch.js` change `PLATE.cal` to
+If the corner squares are hidden on the built piece, calibrate on the sheet's
+outer corners instead: in `sketch.js` change `PLATE.cal` to
 `[221, 4, 2160, 1292]`.
 
 The plate is symmetric, so the file does not say which end moves or where the
@@ -108,12 +110,21 @@ Serve the team repo's folder (`python3 -m http.server 8000`), then in Chrome:
    **Connect light & bubbles** for the Arduino. Keep it in front on the laptop
    screen.
 2. `localhost:8000/overlay/` in a **new window**. Drag it onto the projector.
-3. Press **K**: the test pattern appears. Drag the numbered corners onto the
-   centers of the four corner squares, going around in order (1, 2, 3, 4), with
-   1 to 2 running **along** the strips. Check that the white outlines sit on
-   the strips' edges.
-4. Press **F** last. While a page is full screen, new Chrome windows open on the
-   projector and get stuck there.
+3. Press **F** (full screen) on the overlay. The first time on a laptop and
+   screen, calibration starts by itself (otherwise press **K**). The hint at
+   the top says which point to click next:
+   - 1: the inner corner of one corner square (the corner nearest the plate's middle),
+   - 2: the inner corner of the next corner square **along** the strips,
+   - 3 and 4: the next ones, going around.
+   Arrow keys nudge the last point by a pixel (Shift: 10); a numbered handle
+   can also be dragged. Check the test pattern: pink rings on the inner
+   corners, white outlines on the strip edges. Press **Enter** when done.
+4. Click back on the detector. Open it before pressing F: while a page is full
+   screen, new Chrome windows open on the projector and get stuck there.
+
+Calibrate in full screen and with the strips flat (at rest). The calibration is
+saved with the window size, so it comes back whenever the overlay is full
+screen on that screen again; in a window of another size it is not used.
 
 ## Keys
 
@@ -123,12 +134,12 @@ Serve the team repo's folder (`python3 -m http.server 8000`), then in Chrome:
 | Up / Down | awake level (only when the detector is not running) |
 | W | wood preview on the laptop (never project it) |
 | C | colors: frosted gradient or lamp |
-| T | test pattern: red = moving end (both red when both move), green = fixed end, yellow = crest, white = strip outlines, blue = corner squares |
+| T | test pattern: red = moving end (both red when both move), green = fixed end, yellow = crest, white = strip outlines, blue = corner squares, pink rings = calibration points |
 | E | which end moves: right, left or both |
 | O | turn a quarter (rectangle shape only) |
 | P | plate shape or plain rectangle |
 | M | memory on or off |
-| K | calibrate (drag corners 1 to 4); R resets them |
+| K | calibrate: click the 4 inner corners (arrows nudge, Enter done); R resets |
 | F | fullscreen |
 | H | hide the panel |
 

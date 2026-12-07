@@ -47,7 +47,7 @@ const SLIDERS = [
   ["master", "Overall",        0,   1.5, 0.05, 1,    ""],
 ];
 const SETTINGS_KEY = "yawnoverlay.settings";
-const CORNERS_KEY = "yawnoverlay.corners";  // separate from the cushion wall's corners
+const CORNERS_KEY = "yawnoverlay.corners.v2";  // v2: inner corners of the squares (old saves were square centers)
 const YAWN_STEP = 11;     // awake points per fake yawn, same as the detector's default (2026-12-07)
 const BAND_TIME = 1.4;    // seconds for an inhale band to run from the end(s) to the crest
 const RING_TIME = 2.0;    // seconds for an exhale ring to spread from the crest to the far corners
@@ -72,10 +72,14 @@ const FROST = [236, 234, 226];
 // (2026-12-07; 30 x 18 inch artboard), in points: 72 points = 1 inch = 2.54 cm.
 // 14 strips, each 2.69 cm wide, all centered on one line, 23.6 to 60.4 cm long.
 const PLATE = {
-  cal: [289.5, 85, 2091.5, 1211],   // centers of the four 2 cm corner squares: calibrate on these
+  // Calibration points: the inner corners (the corner nearest the plate's
+  // middle) of the four outer 2 cm squares, from the file's vector paths. They
+  // line up with the top edge of the first strip and the bottom of the last.
+  cal: [317.55, 113.39, 2063.62, 1182.54],
+  squares: [289.20, 85.04, 2091.97, 1210.89],   // centers of those four squares (28.35 points = 1 cm to each side)
   centerX: 1190.35,                 // every strip is centered on this line
-  top: 113.5,                       // top edge of the first strip
-  stripWidth: 76.33,
+  top: 113.386,                     // top edge of the first strip
+  stripWidth: 76.373,               // (1182.614 - 113.386) / 14
   lengths: [669.2, 1191.0, 1395.2, 1508.3, 1599.0, 1667.2, 1712.5,
             1712.5, 1667.2, 1599.0, 1508.3, 1395.2, 1191.0, 669.2],
   sheet: [221, 4, 2160, 1292],      // the whole laser-cut sheet (68.4 x 45.4 cm), for the preview
@@ -113,7 +117,7 @@ uniform vec3 uMood;
 uniform float uMem[${MAX_STRIPS}];
 uniform float uPlate, uMoving, uCenterX, uTop, uStripW, uInhale, uExhale, uRingMax;
 uniform vec2 uRingC;
-uniform vec4 uCal, uSheet;
+uniform vec4 uCal, uSheet, uSq;
 uniform float uHalf[14];
 uniform float uMargin, uSurround, uDrift, uMaster, uTime, uPreview;
 uniform float uPalette, uFrost, uVeins, uAwake, uInPhase, uOutPhase;
@@ -225,13 +229,18 @@ void main() {
       c = mix(c, vec3(0.75), 1.0 - smoothstep(1.5, 3.0, dw));
       c = mix(vec3(0.04), c, step(0.0, edgeDist));              // dark off the strips
       c = mix(c, vec3(1.0), 1.0 - smoothstep(1.5, 3.0, abs(edgeDist)));
-      // The four corner squares (2 cm) the corners are calibrated on.
+      // The four outer corner squares (2 cm), and a pink ring with a dot on
+      // each calibration point: the square's inner corner.
       float sq = 1e9;
-      sq = min(sq, abs(max(abs(X - uCal.x), abs(Y - uCal.y)) - 28.0));
-      sq = min(sq, abs(max(abs(X - uCal.z), abs(Y - uCal.y)) - 28.0));
-      sq = min(sq, abs(max(abs(X - uCal.z), abs(Y - uCal.w)) - 28.0));
-      sq = min(sq, abs(max(abs(X - uCal.x), abs(Y - uCal.w)) - 28.0));
+      sq = min(sq, abs(max(abs(X - uSq.x), abs(Y - uSq.y)) - 28.35));
+      sq = min(sq, abs(max(abs(X - uSq.z), abs(Y - uSq.y)) - 28.35));
+      sq = min(sq, abs(max(abs(X - uSq.z), abs(Y - uSq.w)) - 28.35));
+      sq = min(sq, abs(max(abs(X - uSq.x), abs(Y - uSq.w)) - 28.35));
       c = mix(c, vec3(0.3, 0.8, 1.0), 1.0 - smoothstep(2.0, 4.0, sq));
+      float mk = min(min(length(vec2(X, Y) - uCal.xy), length(vec2(X, Y) - uCal.zy)),
+                     min(length(vec2(X, Y) - uCal.zw), length(vec2(X, Y) - uCal.xw)));
+      c = mix(c, vec3(1.0, 0.25, 0.8), 1.0 - smoothstep(1.5, 3.0, abs(mk - 14.0)));
+      c = mix(c, vec3(1.0, 0.25, 0.8), 1.0 - smoothstep(2.5, 4.0, mk));
     } else {
       float du = min(within, 1.0 - within) / uStrips;
       c = mix(c, vec3(0.75), 1.0 - smoothstep(0.0015, 0.003, du));
@@ -332,7 +341,13 @@ function setup() {
   sizeStage();
   noStroke();
   sh = createShader(VERT, FRAG);
-  Calib.init(stage, { key: CORNERS_KEY, margin: MARGIN });
+  Calib.init(stage, {
+    key: CORNERS_KEY, margin: MARGIN, autoStart: true,
+    names: ["the inner corner of one corner square",
+            "the inner corner of the next corner square ALONG the strips",
+            "the next one, going around",
+            "the last one"],
+  });
   buildSliders();
   listenToDetector();
 
@@ -426,6 +441,7 @@ function draw() {
   sh.setUniform("uAwake", awake / 100);
   sh.setUniform("uPreview", preview ? 1 : 0);
   sh.setUniform("uCal", PLATE.cal);
+  sh.setUniform("uSq", PLATE.squares);
   sh.setUniform("uCenterX", PLATE.centerX);
   sh.setUniform("uTop", PLATE.top);
   sh.setUniform("uStripW", PLATE.stripWidth);
