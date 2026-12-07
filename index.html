@@ -83,6 +83,8 @@
       <div class="count">
         <button class="quiet" id="connectArduino">Connect light &amp; bubbles</button>
         <span class="label" id="arduinoStatus">Not connected</span>
+        <p class="label" id="arduinoDebug" style="font-family: monospace; white-space: pre-line; margin: 6px 0 0;"></p>
+        <pre id="arduinoSentLog" style="font-family: monospace; font-size: 12px; max-height: 12em; overflow-y: auto; margin: 6px 0 0; padding: 6px; border: 1px solid #8884; border-radius: 6px;">Every message sent to the Arduino will appear here (newest on top).</pre>
       </div>
       <div class="label"><span>People found</span><span id="peopleCount">0</span></div>
       <div>
@@ -155,7 +157,7 @@
       <label class="field">
         <span class="label"><span>How fast movement raises it</span><span id="moveRateValue"></span></span>
         <div class="sliderBox">
-          <input id="moveRate" type="range" min="0.05" max="1" step="0.05" value="0.2">
+          <input id="moveRate" type="range" min="0.01" max="1" step="0.01" value="0.03">
           <div class="tick" id="moveRateTick"></div>
         </div>
       </label>
@@ -205,7 +207,7 @@ const COVER_GRACE_MS = 300; // own short grace for an uncovered mouth, separate 
 const YAWN_MERGE_MS = 3000;  // a second yawn trigger this soon after the last one doesn't count again
 const COLORS = { idle: "#7fd0ff", opening: "#ffc857", yawn: "#ff5d73" };
 const HAND_BOX_COLOR = "#c79bff"; // zoom box color for hand crops, distinct from the face ones
-const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 11, moveThreshold: 20, moveRate: 0.2, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
+const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 11, moveThreshold: 20, moveRate: 0.03, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
 const CROP_SIZE = 256; // size of the square crop we zoom in on each head with
 const MAX_CAMERAS = 4;
 // 15 pictures a second instead of 30: halves how much of a USB port each camera
@@ -359,8 +361,47 @@ function setArduinoStatus(text) {
   $("arduinoStatus").textContent = text;
 }
 
+// --- Debug readout: what the page is telling the Arduino ---
+// Servo angles must match FLAT_ANGLE / BULGED_ANGLE in arduino_room.ino.
+const SERVO_FLAT = 160, SERVO_BULGED = 20;
+const arduinoDebug = { lastLevel: null, lastOther: "-", lastReply: "-", restarts: 0, sent: [] };
+
+// Adds one line to the "sent" log: exact text, time to the millisecond, and the
+// servo angle it means (for level messages). Keeps the newest 40.
+function logSent(line, note) {
+  const now = new Date();
+  const time = now.toLocaleTimeString() + "." + String(now.getMilliseconds()).padStart(3, "0");
+  const extra = line[0] === "A" ? `  → servo ${servoAngleFor(Number(line.slice(1).split(",")[0]))}°` : "";
+  arduinoDebug.sent.unshift(`${time}  ${line}${extra}${note ? "  " + note : ""}`);
+  arduinoDebug.sent.length = Math.min(arduinoDebug.sent.length, 40);
+  $("arduinoSentLog").textContent = arduinoDebug.sent.join("\n");
+}
+
+// Same math as the Arduino's map(): awake 100 = flat, 0 = fully bulged.
+function servoAngleFor(level) {
+  return Math.trunc((level * 10 * (SERVO_FLAT - SERVO_BULGED)) / 1000) + SERVO_BULGED;
+}
+
+function showArduinoDebug() {
+  const d = arduinoDebug;
+  const level = d.lastLevel;
+  $("arduinoDebug").textContent =
+    `Servo target: ${level === null ? "-" : servoAngleFor(level) + "°"}  (awake ${level ?? "-"} → ${SERVO_BULGED}° bulged … ${SERVO_FLAT}° flat)
+` +
+    `Last level sent: ${level === null ? "-" : `A${level},${level}`}   Last other sent: ${d.lastOther}
+` +
+    `Last Arduino reply: ${d.lastReply}   Arduino restarts seen: ${d.restarts}`;
+}
+
 function sendArduino(line) {
-  if (!serialWriter || !arduinoReady) return;
+  if (!serialWriter || !arduinoReady) {
+    if (serialWriter) logSent(line, "(NOT SENT: waiting for Arduino Ready)");
+    return;
+  }
+  logSent(line);
+  if (line[0] === "A") arduinoDebug.lastLevel = Number(line.slice(1).split(",")[0]);
+  else arduinoDebug.lastOther = `${line} at ${new Date().toLocaleTimeString()}`;
+  showArduinoDebug();
   serialWriter.write(serialEncoder.encode(line + "\n")).catch((err) => console.error(err));
 }
 
@@ -396,6 +437,11 @@ async function readArduino(port) {
       while ((i = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, i).trim();
         buffer = buffer.slice(i + 1);
+        if (line) { arduinoDebug.lastReply = `${line} at ${new Date().toLocaleTimeString()}`; }
+        // A "Ready" after we're already connected means the Arduino restarted
+        // (usually a power dip), so it has forgotten the level.
+        if (line.startsWith("Ready") && arduinoReady) arduinoDebug.restarts++;
+        showArduinoDebug();
         if (line.startsWith("Ready")) markArduinoReady();
       }
     }
