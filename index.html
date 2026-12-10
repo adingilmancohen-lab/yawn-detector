@@ -18,7 +18,7 @@
   .stage { position: relative; aspect-ratio: 16 / 9; background: #000; border: 4px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
   .stage.flash { border-color: var(--yawn); }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  video { display: none; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); }
   .intro { position: relative; z-index: 1; display: grid; gap: 12px; justify-items: center; text-align: center; padding: 20px; max-width: 46ch; }
   .intro p { margin: 0; color: var(--muted); }
   .banner { position: absolute; z-index: 2; top: 16px; left: 50%; transform: translateX(-50%); background: var(--yawn); color: #1c0509; font-size: 28px; font-weight: 800; padding: 6px 22px; border-radius: 6px; }
@@ -29,6 +29,8 @@
   aside { display: grid; gap: 14px; align-content: start; min-width: 0; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: grid; gap: 10px; }
   .count { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .danceControls { display: flex; flex-wrap: wrap; gap: 6px; }
+  .danceControls button[aria-pressed="true"] { outline: 2px solid var(--idle); outline-offset: -2px; }
   .count b { font-size: 52px; line-height: 1; font-variant-numeric: tabular-nums; }
   #status { font-weight: 600; min-height: 1.45em; }
   .label { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -79,7 +81,12 @@
         <input id="awake" type="range" min="0" max="100" step="any" value="100">
       </label>
       <div id="lamp"></div>
-      <label class="check"><input id="hum" type="checkbox" checked> Play the hum</label>
+      <label class="check"><input id="hum" type="checkbox" checked> Adaptive music</label>
+      <div class="danceControls" role="group" aria-label="Dance mode">
+        <button type="button" data-dance-mode="start" aria-pressed="false">Start dance</button>
+        <button type="button" data-dance-mode="stop" aria-pressed="false">Stop dance</button>
+        <button type="button" data-dance-mode="auto" aria-pressed="true">Auto</button>
+      </div>
       <div class="count">
         <button class="quiet" id="connectArduino">Connect light &amp; bubbles</button>
         <span class="label" id="arduinoStatus">Not connected</span>
@@ -94,7 +101,8 @@
     </div>
 
     <div class="card">
-      <div class="count"><span>Yawns detected</span><b id="count">0</b></div>
+      <div class="count"><span>Total yawns</span><b id="count">0</b></div>
+      <button type="button" id="manualYawn">Trigger yawn</button>
       <div id="status" role="status">Camera is off</div>
       <div>
         <div class="label"><span>Mouth openness</span><span id="jawValue">0.00</span></div>
@@ -115,9 +123,14 @@
       <label class="field">
         <span class="label"><span>Body tracker accuracy</span></span>
         <select id="poseModel">
-          <option value="full" selected>Full (default)</option>
-          <option value="lite">Lite (faster)</option>
+          <option value="full">Full (higher accuracy)</option>
+          <option value="lite" selected>Lite (default)</option>
         </select>
+      </label>
+      <label class="field">
+        <span class="label">Minimum shoulder width (% of frame)</span>
+        <input id="nearWidth" type="range" min="3" max="20" value="8">
+        <output id="nearWidthValue" for="nearWidth">8%</output>
       </label>
       <label class="field">
         <span class="label"><span>How wide counts as open</span><span id="thresholdValue"></span></span>
@@ -176,7 +189,7 @@
         </div>
       </label>
       <label class="check"><input id="ignoreSmile" type="checkbox" checked> Ignore big smiles and laughs</label>
-      <label class="check"><input id="beep" type="checkbox" checked> Beep on each yawn</label>
+      <label class="check"><input id="beep" type="checkbox"> Play a yawn chime</label>
       <label class="check"><input id="showZoom" type="checkbox"> Show zoom boxes</label>
     </div>
 
@@ -188,11 +201,28 @@
 </main>
 
 <script type="module">
+import { RoomMusic } from "./room-music.js";
+
 // Yawn room link (Xin, 2026-12-07): each counted yawn and the awake level are
 // also sent on the browser channel "yawn-room", for the projector overlay
 // (overlay/) and the Yawn Wall (projection/). Those pages must be open in the
 // same browser, from the same local server. Nothing else in the detector changes.
-const yawnRoom = new BroadcastChannel("yawn-room");
+const browserChannel = new BroadcastChannel("yawn-room");
+const detectorId = crypto.randomUUID();
+let eventSequence = 0;
+const yawnRoom = {
+  postMessage(message) {
+    const event = { ...message, id: `${detectorId}:${++eventSequence}` };
+    browserChannel.postMessage(event);
+    if (event.type !== "awake") {
+      fetch("/room-events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(event),
+      }).catch(() => {}); // BroadcastChannel still works with a static server.
+    }
+  },
+};
 // Repeat the awake level every second, so a page opened later catches up.
 setInterval(() => yawnRoom.postMessage({ type: "awake", value: Number($("awake").value) }), 1000);
 const VERSION = "0.10.14";
@@ -207,11 +237,14 @@ const HAND_MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmar
 const FORGET_FACE_MS = 1000; // minimum time to keep a track alive once it's not detected
 const SMILE_LIMIT = 0.6;
 const MOVE_COLOR = "#7ee08a";
-const MOVEMENT_FULL = 4; // smoothed movement energy that counts as a "full" 100% meter
+const MOVEMENT_FULL = 2; // smoothed movement energy that counts as a "full" 100% meter
 const COVER_DISTANCE = 0.5; // how close a pose hand point must get to the mouth before we bother running the hand tracker
 const CLOSE_GRACE_MS = 350; // a mouth seen closing ends the yawn after this, so singing/talking doesn't add up
 const COVER_GRACE_MS = 300; // own short grace for an uncovered mouth, separate from forgiveSeconds
-const YAWN_MERGE_MS = 3000;  // a second yawn trigger this soon after the last one doesn't count again
+const YAWN_MERGE_MS = 2500;
+const MOTION_POINTS = [11, 12, 13, 14, 23, 24, 25, 26, 27, 28];
+const POSE_INTERVAL_MS = 125;
+const TRACK_INTERVAL_MS = 66;
 const COLORS = { idle: "#7fd0ff", opening: "#ffc857", yawn: "#ff5d73" };
 const HAND_BOX_COLOR = "#c79bff"; // zoom box color for hand crops, distinct from the face ones
 const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 11, moveThreshold: 20, moveRate: 0.03, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
@@ -233,15 +266,9 @@ const cropCanvas = document.createElement("canvas");
 cropCanvas.width = CROP_SIZE;
 cropCanvas.height = CROP_SIZE;
 const cropCtx = cropCanvas.getContext("2d");
-// Reusable offscreen canvas for drawing one tile of a frame (for the
-// section-by-section distant-people scan) before running pose detection on it.
-const tileCanvas = document.createElement("canvas");
-const tileCtx = tileCanvas.getContext("2d");
-let tileCanvasW = 0, tileCanvasH = 0;
-
-let lips, audio, masterGain, flashTimer, flashPanel;
+let lips, music, flashTimer, flashPanel;
 // IMAGE-mode models are stateless, so one copy is shared by every camera.
-let cropLandmarker, handCropLandmarker, poseTileLandmarker, poseConnections;
+let cropLandmarker, handCropLandmarker, poseConnections;
 // Kept so new cameras, and the body-tracker-accuracy select, can load more
 // VIDEO-mode landmarkers later without re-downloading anything.
 let visionFiles, FaceLandmarkerClass, PoseLandmarkerClass, HandLandmarkerClass;
@@ -254,7 +281,6 @@ let rrIndex = 0; // which camera the round-robin looks at next
 let total = 0;
 let energy = 0;
 let lastRoomMoveAt = performance.now();
-let lastYawnAt = -Infinity;
 let awakeTarget = Number($("awake").value);
 let lastEase = performance.now();
 
@@ -291,6 +317,9 @@ function showSettings() {
 $("threshold").addEventListener("input", showSettings);
 $("holdSeconds").addEventListener("input", showSettings);
 $("yawnStep").addEventListener("input", showSettings);
+$("nearWidth").addEventListener("input", () => {
+  $("nearWidthValue").value = `${$("nearWidth").value}%`;
+});
 $("moveThreshold").addEventListener("input", showSettings);
 $("moveRate").addEventListener("input", showSettings);
 $("coverSeconds").addEventListener("input", showSettings);
@@ -322,41 +351,22 @@ $("resetTuning").addEventListener("click", () => {
   $("coverSeconds").value = DEFAULTS.coverSeconds;
   $("gapThreshold").value = DEFAULTS.gapThreshold;
   $("forgiveSeconds").value = DEFAULTS.forgiveSeconds;
-  if ($("poseModel").value !== "full") {
-    $("poseModel").value = "full";
+  $("nearWidth").value = 8;
+  $("nearWidth").dispatchEvent(new Event("input"));
+  if ($("poseModel").value !== "lite") {
+    $("poseModel").value = "lite";
     $("poseModel").dispatchEvent(new Event("change")); // swaps the body tracker if it's running
   }
   showSettings();
 });
 
-// Sets up the AudioContext and the hum oscillators once, and resumes it
-// (browsers need a click before they'll play audio).
 function ensureAudio() {
-  if (!audio) {
-    audio = new AudioContext();
-    masterGain = audio.createGain();
-    masterGain.gain.value = 0.003;
-    masterGain.connect(audio.destination);
-    [[110, 0.5], [165, 0.3], [220, 0.2]].forEach(([freq, level]) => {
-      const osc = audio.createOscillator();
-      const gain = audio.createGain();
-      osc.frequency.value = freq;
-      gain.gain.value = level;
-      osc.connect(gain).connect(masterGain);
-      osc.start();
-    });
-    const lfo = audio.createOscillator();
-    const lfoGain = audio.createGain();
-    lfo.frequency.value = 0.15; // very slow wobble
-    lfoGain.gain.value = 0.01;
-    lfo.connect(lfoGain).connect(masterGain.gain);
-    lfo.start();
-    applyAwake(Number($("awake").value));
-  }
-  audio.resume();
+  music ??= new RoomMusic(yawnRoom);
+  music.awake = Number($("awake").value) / 100;
+  music.enabled = $("hum").checked;
+  music.resume();
 }
 
-// Updates the readout, the lamp, and (if the hum has started) its volume.
 // --- Arduino (LED matrix + bubble relay) over USB, using Chrome's Web Serial ---
 // The page sends plain text lines: "A<0-100>" for the awake level, "Y" for a yawn.
 let serialWriter = null;
@@ -495,10 +505,7 @@ function applyAwake(level) {
   const glowSize = 15 + 45 * t;
   const glowOpacity = 0.35 + 0.35 * t;
   lamp.style.boxShadow = `0 0 ${glowSize}px ${glowSize / 2}px rgba(${mix.join(",")}, ${glowOpacity})`;
-  if (masterGain) {
-    const volume = $("hum").checked ? 0.003 + (0.08 - 0.003) * t * t : 0;
-    masterGain.gain.setTargetAtTime(volume, audio.currentTime, 0.3);
-  }
+  if (music) music.awake = t;
 }
 // Glides the awake slider toward awakeTarget a few points per frame, so
 // yawns and movement feel smooth instead of snapping. Runs even without the camera.
@@ -519,6 +526,7 @@ requestAnimationFrame(easeAwake);
 $("awake").addEventListener("input", () => {
   ensureAudio();
   awakeTarget = Number($("awake").value);
+  music.sleepiness = 0;
   applyAwake(awakeTarget);
 });
 $("hum").addEventListener("change", () => {
@@ -543,10 +551,7 @@ async function createLandmarker(Class, opts) {
   }
 }
 
-// Loads everything that's stateless and so can be shared by every camera:
-// the face/hand crop landmarkers (IMAGE mode, run on a zoomed-in crop of one
-// person at a time) and the tile pose landmarker (IMAGE mode, run on one
-// section of the frame at a time, for the distant-people scan).
+// The crop landmarkers are stateless and shared between cameras.
 async function loadSharedModels() {
   const { FaceLandmarker, PoseLandmarker, HandLandmarker, FilesetResolver } = await import(`${BASE}/vision_bundle.mjs`);
   visionFiles = await FilesetResolver.forVisionTasks(`${BASE}/wasm`);
@@ -561,9 +566,6 @@ async function loadSharedModels() {
   });
   handCropLandmarker = await createLandmarker(HandLandmarker, {
     baseOptions: { modelAssetPath: HAND_MODEL }, runningMode: "IMAGE", numHands: 2,
-  });
-  poseTileLandmarker = await createLandmarker(PoseLandmarker, {
-    baseOptions: { modelAssetPath: POSE_MODELS[$("poseModel").value] }, runningMode: "IMAGE", numPoses: 4,
   });
 }
 
@@ -599,15 +601,9 @@ $("poseModel").addEventListener("change", async () => {
   if (!visionFiles || !PoseLandmarkerClass) return; // not loaded yet, Start will use this value
   try {
     const modelUrl = POSE_MODELS[$("poseModel").value];
-    const newTile = await createLandmarker(PoseLandmarkerClass, {
-      baseOptions: { modelAssetPath: modelUrl }, runningMode: "IMAGE", numPoses: 4,
-    });
     const newPerCam = await Promise.all(cameras.map(() => createLandmarker(PoseLandmarkerClass, {
       baseOptions: { modelAssetPath: modelUrl }, runningMode: "VIDEO", numPoses: 4,
     })));
-    const oldTile = poseTileLandmarker;
-    poseTileLandmarker = newTile;
-    oldTile?.close();
     cameras.forEach((cam, i) => {
       const old = cam.poseLandmarker;
       cam.poseLandmarker = newPerCam[i];
@@ -731,7 +727,7 @@ function buildCameraPanel(id) {
   const video = document.createElement("video");
   video.playsInline = true;
   video.muted = true;
-  el.appendChild(video);
+  el.querySelector(".stage").prepend(video);
 
   return {
     el,
@@ -796,9 +792,14 @@ function resetCameraTrackingState(cam) {
   cam.nextId = 1;
   cam.bodyTracks = [];
   cam.nextBodyId = 1;
-  cam.tileIndex = 0;
-  cam.tileResults = [null, null, null, null];
-  cam.lastScannedTile = null;
+  cam.posePoints = [];
+  cam.bodyDraw = [];
+  cam.lastPoseAt = -Infinity;
+  cam.lastFrameAt = -Infinity;
+  cam.lastLead = null;
+  cam.lastPeopleCount = 0;
+  cam.recentYawns = [];
+  cam.ctx.clearRect(0, 0, cam.canvas.width, cam.canvas.height);
   cam.lastVideoTime = -1;
   cam.totalSpeed = 0;
 }
@@ -828,7 +829,7 @@ async function addCamera(deviceId, quality) {
     lastVideoTime: -1,
     tracks: [], nextId: 1,
     bodyTracks: [], nextBodyId: 1,
-    tileIndex: 0, tileResults: [null, null, null, null], lastScannedTile: null,
+    posePoints: [], lastPoseAt: -Infinity, lastFrameAt: -Infinity, recentYawns: [],
     totalSpeed: 0, lastProcessedAt: 0,
     lastErrorAt: 0,
     lastPeopleCount: 0, lastLead: null,
@@ -1025,12 +1026,12 @@ function matchTrack(cam, nose, used, now) {
   let best = null;
   let bestDistance = 0.2;
   for (const t of cam.tracks) {
-    if (used.has(t)) continue;
+    if (used.has(t) || now - t.seen > forgetWindow()) continue;
     const d = Math.hypot(t.x - nose.x, t.y - nose.y);
     if (d < bestDistance) { best = t; bestDistance = d; }
   }
   if (!best) {
-    best = { id: cam.nextId++, start: null, lastOpen: 0, fired: false, entry: null, firedAt: 0 };
+    best = { id: cam.nextId++, start: null, lastOpen: 0, fired: false, entry: null };
     cam.tracks.push(best);
   }
   best.x = nose.x;
@@ -1040,13 +1041,15 @@ function matchTrack(cam, nose, used, now) {
   return best;
 }
 
-function endYawn(t, now) {
+function endYawn(t) {
   if (t.fired && t.entry) {
     t.entry.textContent += `, mouth open ${((t.lastOpen - t.start) / 1000).toFixed(1)} s`;
   }
   t.start = null;
   t.fired = false;
   t.entry = null;
+  t.held = 0;
+  t.lastSampleOpen = false;
 }
 
 function updateTrack(cam, t, jaw, gap, smile, now) {
@@ -1055,23 +1058,37 @@ function updateTrack(cam, t, jaw, gap, smile, now) {
   const threshold = Number($("threshold").value);
   const gapThreshold = Number($("gapThreshold").value);
   const rise = gap - t.gapNormal; // how much wider than usual, for this person
-  const open = (jaw >= threshold || rise >= gapThreshold) && !smiling;
-  // A visibly closed mouth ends the yawn after a short grace. (While the face is
-  // missing, e.g. head turned, this isn't called at all, so the "Forgive
-  // look-aways" window only covers the face being out of sight.)
+  const openness = Math.max(jaw / threshold, rise / gapThreshold);
+  const open = openness >= 1 && !smiling;
+  const sampleGap = now - (t.mouthSampleAt ?? now);
+  // Interpolate a threshold crossing between two recent, observed scores.
+  // A missing face or frozen video never triggers on its own.
+  const onset = !smiling && Number.isFinite(t.openness) && t.openness < 1 &&
+    open && sampleGap <= CLOSE_GRACE_MS
+    ? now - sampleGap * (openness - 1) / (openness - t.openness)
+    : now;
+  if (sampleGap > forgiveWindow()) endYawn(t);
   if (open) {
-    if (t.start === null) t.start = now;
+    if (t.start === null || (!t.lastSampleOpen && now - t.lastOpen > CLOSE_GRACE_MS)) {
+      endYawn(t);
+      t.start = onset;
+      t.openSamples = 0;
+    }
+    t.openSamples++;
     t.lastOpen = now;
   } else if (t.start !== null && now - t.lastOpen > CLOSE_GRACE_MS) {
-    endYawn(t, now);
+    endYawn(t);
   }
+  t.mouthSampleAt = now;
+  t.openness = smiling ? NaN : openness;
+  t.lastSampleOpen = open;
   t.held = t.start === null ? 0 : t.lastOpen - t.start;
   t.smiling = smiling && (jaw >= threshold || rise >= gapThreshold);
-  if (t.start !== null && !t.fired && t.held >= Number($("holdSeconds").value) * 1000) {
+  if (open && !t.fired && t.openSamples >= 2 && t.held >= Number($("holdSeconds").value) * 1000) {
     t.fired = true;
-    t.entry = tryYawn(`camera ${cam.id}, face ${t.id}`, now, cam);
+    t.entry = tryYawn(`camera ${cam.id}, face ${t.id}`, now, cam, t, "face");
   }
-  t.state = t.fired ? "yawn" : t.start !== null ? "opening" : "idle";
+  t.state = t.entry ? "yawn" : t.fired ? "idle" : t.start !== null ? "opening" : "idle";
   t.gapRise = rise;
   // Slowly learn this person's normal, mouth-closed gap, but only while idle
   // and not already creeping up toward the threshold, so yawns and big mouth
@@ -1081,19 +1098,28 @@ function updateTrack(cam, t, jaw, gap, smile, now) {
   }
 }
 
-// Skips counting a yawn that's too close after the last one, so a cover-the-mouth
-// yawn and a wide-open-mouth yawn from the same person don't both get counted.
-// This merge window is shared across every camera.
-function tryYawn(label, now, cam) {
-  if (now - lastYawnAt < YAWN_MERGE_MS) return null;
-  lastYawnAt = now;
+function forgiveWindow() {
+  return Math.max(CLOSE_GRACE_MS, Number($("forgiveSeconds").value) * 1000);
+}
+
+// Merge only overlapping face/cover events from the same part of this camera.
+function tryYawn(label, now, cam, point, source) {
+  cam.recentYawns = cam.recentYawns.filter((event) => now - event.at < YAWN_MERGE_MS);
+  const duplicate = cam.recentYawns.find((event) =>
+    !event.sources.has(source) && Math.hypot(event.x - point.x, event.y - point.y) < 0.09
+  );
+  if (duplicate) {
+    duplicate.sources.add(source);
+    return null;
+  }
+  cam.recentYawns.push({ x: point.x, y: point.y, at: now, sources: new Set([source]) });
   return recordYawn(label, cam);
 }
 
 function recordYawn(label, cam) {
   total += 1;
   $("count").textContent = total;
-  sendArduino("Y"); // bubbles + a light pulse on the Arduino
+  sendArduino("Y"); // bubble relay
   yawnRoom.postMessage({ type: "yawn", label });   // tell the overlay and the wall
   awakeTarget = clamp(awakeTarget - Number($("yawnStep").value), 0, 100);
   $("empty")?.remove();
@@ -1110,19 +1136,14 @@ function recordYawn(label, cam) {
     flashPanel = null;
     $("banner").hidden = true;
   }, 1200);
-  if ($("beep").checked && audio) {
-    audio.resume();
-    const tone = audio.createOscillator();
-    const gain = audio.createGain();
-    tone.frequency.value = 520;
-    gain.gain.setValueAtTime(0.15, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
-    tone.connect(gain).connect(audio.destination);
-    tone.start();
-    tone.stop(audio.currentTime + 0.25);
-  }
+  music?.yawn($("beep").checked);
   return li;
 }
+
+$("manualYawn").addEventListener("click", () => {
+  ensureAudio();
+  recordYawn("Manual yawn");
+});
 
 function drawFace(cam, points, t, jaw, rise) {
   const ctx = cam.ctx;
@@ -1182,6 +1203,7 @@ function showReadout(lead) {
   $("holdFill").style.background = color;
   $("status").textContent =
     t.state === "yawn" ? "Yawn detected" :
+    t.fired ? "Merged with a nearby covered yawn" :
     t.state === "opening" ? "Mouth open, keep holding" :
     t.smiling ? "Big smile, not counted" : "Face found, mouth closed";
 }
@@ -1192,7 +1214,7 @@ function matchBodyTrack(cam, shoulder, used, now) {
   let best = null;
   let bestDistance = 0.2;
   for (const t of cam.bodyTracks) {
-    if (used.has(t)) continue;
+    if (used.has(t) || now - t.seen > forgetWindow()) continue;
     const d = Math.hypot(t.x - shoulder.x, t.y - shoulder.y);
     if (d < bestDistance) { best = t; bestDistance = d; }
   }
@@ -1207,32 +1229,35 @@ function matchBodyTrack(cam, shoulder, used, now) {
   return best;
 }
 
-// Measures how much one person is moving, as an average of a handful of
-// landmarks' positions changing between frames, scaled by their shoulder
-// width. maxDt is generous because with several cameras round-robining,
-// each person is only re-measured every few frames.
-function updateMovement(t, points, now, maxDt = 0.6) {
-  const POINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
-  const shoulderL = points[11], shoulderR = points[12];
-  const scale = Math.hypot(shoulderL.x - shoulderR.x, shoulderL.y - shoulderR.y);
-  const shouldersOk = (shoulderL.visibility ?? 1) >= 0.5 && (shoulderR.visibility ?? 1) >= 0.5 && scale >= 0.02;
-  const curr = POINTS.map((i) => ({ x: points[i].x, y: points[i].y, v: points[i].visibility ?? 1 }));
-  const dt = t.prevTime ? (now - t.prevTime) / 1000 : Infinity;
+function shoulderWidth(points, aspect) {
+  const a = points[11], b = points[12];
+  if (Math.min(a.visibility ?? 1, b.visibility ?? 1) < 0.5) return 0;
+  return Math.hypot(a.x - b.x, (a.y - b.y) / aspect);
+}
 
+// Body-only velocity. Torso and limb displacement are both measured in
+// shoulder widths per second, using the actual time between observations.
+function updateMovement(t, points, now, aspect) {
+  const scale = shoulderWidth(points, aspect);
+  const curr = MOTION_POINTS.map((i) => points[i]);
+  const dt = (now - (t.prevTime ?? now)) / 1000;
   t.speed = 0;
-  if (shouldersOk && t.prev && dt <= maxDt) {
-    const diffs = [];
-    for (let i = 0; i < curr.length; i++) {
-      if (curr[i].v >= 0.5 && t.prev[i].v >= 0.5) {
-        diffs.push(Math.hypot(curr[i].x - t.prev[i].x, curr[i].y - t.prev[i].y) / scale);
-      }
-    }
-    if (diffs.length >= 3) {
-      const mean = diffs.reduce((a, b) => a + b, 0) / diffs.length;
-      t.speed = Math.min(mean / dt, 5); // capped so a brief tracker mix-up doesn't spike the meter
+  if (scale > 0 && t.prev && dt > 0 && dt <= 0.9) {
+    const meanScale = (scale + t.prevScale) / 2;
+    const speeds = curr.flatMap((p, i) => {
+      const old = t.prev[i];
+      if (Math.min(p.visibility ?? 1, old.visibility ?? 1) < 0.55) return [];
+      const delta = Math.hypot(p.x - old.x, (p.y - old.y) / aspect) / meanScale;
+      return [Math.min(4, Math.max(0, delta - 0.025) / dt)];
+    }).sort((a, b) => a - b);
+    if (speeds.length >= 3) {
+      // Dropping the fastest point rejects a single jittering landmark.
+      speeds.pop();
+      t.speed = speeds.reduce((sum, value) => sum + value, 0) / speeds.length;
     }
   }
   t.prev = curr;
+  t.prevScale = scale;
   t.prevTime = now;
 }
 
@@ -1243,19 +1268,50 @@ function showMovement(scoreValue) {
   $("movementFill").style.background = scoreValue > Number($("moveThreshold").value) ? MOVE_COLOR : COLORS.idle;
 }
 
-// Smooths the shared "energy" value toward the sum of every camera's latest
-// movement total, using real elapsed time, then updates the meter and (if
-// above threshold) nudges Awake up. A camera's total is dropped from the sum
-// if it hasn't been processed in over a second (e.g. it's stuck or removed).
+// Use the most active view so overlapping cameras don't add the same
+// person's motion twice. Stale pose samples fade out before raising Awake.
+let lastMotionBroadcast = -Infinity;
+let lastAboveThreshold = -Infinity;
+let movementActive = false;
+let danceMode = "auto";
+const danceButtons = document.querySelectorAll("[data-dance-mode]");
+for (const button of danceButtons) {
+  button.addEventListener("click", () => {
+    danceMode = button.dataset.danceMode;
+    for (const control of danceButtons) {
+      control.setAttribute("aria-pressed", String(control === button));
+    }
+    if (danceMode === "start") ensureAudio();
+    lastMotionBroadcast = -Infinity;
+    updateRoomMovement(performance.now());
+  });
+}
+setInterval(() => updateRoomMovement(performance.now()), 100);
+
 function updateRoomMovement(now) {
   const dt = Math.min((now - lastRoomMoveAt) / 1000, 0.25);
   lastRoomMoveAt = now;
-  const total = cameras.reduce((sum, c) => now - c.lastProcessedAt <= 1000 ? sum + c.totalSpeed : sum, 0);
+  const total = Math.max(0, ...cameras.map((c) =>
+    c.totalSpeed * (1 - clamp((now - c.lastProcessedAt - 180) / 500, 0, 1))
+  ));
   energy += (total - energy) * (1 - Math.exp(-dt / 0.6));
   const movementScore = Math.min(energy / MOVEMENT_FULL, 1) * 100;
   showMovement(movementScore);
 
   const moveThreshold = Number($("moveThreshold").value);
+  const activity = clamp((movementScore - moveThreshold) / (100 - moveThreshold || 1), 0, 1);
+  if (movementScore > moveThreshold) lastAboveThreshold = now;
+  // Enter immediately, then hold across brief dips between movements.
+  const active = danceMode === "start" || (danceMode === "auto" && now - lastAboveThreshold < 950);
+  music?.setMovement(active, activity);
+  if (active !== movementActive || now - lastMotionBroadcast >= 100) {
+    movementActive = active;
+    lastMotionBroadcast = now;
+    yawnRoom.postMessage({
+      type: "movement", active, danceMode, value: activity, at: Date.now(),
+      awake: Number($("awake").value), score: movementScore, threshold: moveThreshold,
+    });
+  }
   if (movementScore > moveThreshold) {
     awakeTarget = clamp(awakeTarget + (movementScore - moveThreshold) * Number($("moveRate").value) * dt, 0, 100);
   }
@@ -1270,7 +1326,7 @@ function updatePeopleCount() {
 function updateLeadReadout() {
   let lead = null;
   cameras.forEach((c) => {
-    if (c.lastLead && (!lead || c.lastLead.score > lead.score)) lead = c.lastLead;
+    if (performance.now() - c.lastFrameAt < forgetWindow() && c.lastLead && (!lead || c.lastLead.score > lead.score)) lead = c.lastLead;
   });
   showReadout(lead);
 }
@@ -1358,15 +1414,22 @@ function updateCover(cam, t, points, near, mouth, scale, hands, now, vw, vh) {
   ] : null;
 
   if (covered) {
-    t.coverStart ??= now;
+    if (t.coverStart === null || now - t.coverLast > forgiveWindow()) {
+      t.coverStart = now;
+      t.coverSamples = 0;
+      t.coverFired = false;
+      t.coverCounted = false;
+    }
+    t.coverSamples++;
     t.coverLast = now;
   } else if (now - t.coverLast > COVER_GRACE_MS) {
     t.coverStart = null;
     t.coverFired = false;
+    t.coverCounted = false;
   }
-  if (t.coverStart !== null && !t.coverFired && now - t.coverStart >= Number($("coverSeconds").value) * 1000) {
+  if (covered && t.coverSamples >= 2 && !t.coverFired && now - t.coverStart >= Number($("coverSeconds").value) * 1000) {
     t.coverFired = true;
-    tryYawn(`camera ${cam.id}, person ${t.id}, hand over mouth`, now, cam);
+    t.coverCounted = Boolean(tryYawn(`camera ${cam.id}, person ${t.id}, hand over mouth`, now, cam, mouth, "cover"));
   }
 }
 
@@ -1411,7 +1474,7 @@ function drawBody(cam, points, t, now) {
   if (t.coverPoints) {
     const dotRadius = 5 * unit;
     t.coverPoints.forEach(({ p, covered }) => {
-      ctx.fillStyle = covered ? MOVE_COLOR : COLORS.yawn;
+      ctx.fillStyle = covered ? MOVE_COLOR : COLORS.opening;
       ctx.beginPath();
       ctx.arc(X(p), Y(p), dotRadius, 0, Math.PI * 2);
       ctx.fill();
@@ -1430,7 +1493,7 @@ function drawBody(cam, points, t, now) {
     ctx.fillText(text, x + 8 * unit, y + 23 * unit);
   }
 
-  if (t.coverFired) {
+  if (t.coverCounted) {
     const cx = X(t.coverMouth);
     const cy = Y(t.coverMouth);
     const radius = COVER_DISTANCE * t.coverScale * w;
@@ -1451,105 +1514,22 @@ function drawBody(cam, points, t, now) {
   }
 }
 
-// The 4 overlapping sections we scan one-at-a-time for distant people, in
-// pixel coordinates for the current video size.
-function getTiles(vw, vh) {
-  const tw = 0.6 * vw, th = 0.6 * vh;
-  const xs = [0, 0.4 * vw], ys = [0, 0.4 * vh];
-  const tiles = [];
-  for (const ty of ys) for (const tx of xs) tiles.push({ x: tx, y: ty, w: tw, h: th });
-  return tiles;
-}
-
-// Scans one tile of one camera's frame this tick (rotating through all 4 for
-// that camera, so each is checked roughly every 4th time it's processed) at
-// full native resolution, and maps its results back into normal full-frame
-// coordinates. Returns the tile's index, or -1 if there's no tile landmarker.
-function scanPoseTile(cam, now, vw, vh) {
-  if (!poseTileLandmarker) { cam.lastScannedTile = null; return -1; }
-  const tiles = getTiles(vw, vh);
-  const i = cam.tileIndex;
-  cam.tileIndex = (cam.tileIndex + 1) % tiles.length;
-  const tile = tiles[i];
-  cam.lastScannedTile = tile;
-
-  const tw = Math.round(tile.w), th = Math.round(tile.h);
-  if (tileCanvasW !== tw || tileCanvasH !== th) {
-    tileCanvasW = tw;
-    tileCanvasH = th;
-    tileCanvas.width = tw;
-    tileCanvas.height = th;
-  }
-  tileCtx.drawImage(cam.video, tile.x, tile.y, tile.w, tile.h, 0, 0, tw, th);
-  const result = poseTileLandmarker.detect(tileCanvas);
-  cam.tileResults[i] = {
-    timestamp: now,
-    landmarks: result.landmarks.map((points) => points.map((p) => ({
-      x: (tile.x + p.x * tile.w) / vw,
-      y: (tile.y + p.y * tile.h) / vh,
-      z: p.z,
-      visibility: p.visibility,
-    }))),
-  };
-  return i;
-}
-
-// Shoulder midpoint and width (normalized), used to tell two detected people apart.
-function personShoulder(points) {
-  const l = points[11], r = points[12];
-  return { mid: { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 }, width: Math.hypot(l.x - r.x, l.y - r.y) };
-}
-
-// Whether `points` is close enough to someone already in `people` that it's
-// almost certainly the same person seen twice (once full-frame, once in a tile).
-function isDuplicatePerson(points, people) {
-  const { mid, width } = personShoulder(points);
-  return people.some((person) => {
-    const other = personShoulder(person.points);
-    const d = Math.hypot(mid.x - other.mid.x, mid.y - other.mid.y);
-    return d < 0.04 || d < 0.5 * width;
-  });
-}
-
-// Combines one camera's full-frame pose result with its tile scans into one
-// people list: full-frame people first, then any tile-found people who
-// aren't already covered by a full-frame (or an already-added tile) person.
-function buildPeople(cam, poseResult, now, scannedTile) {
-  const people = (poseResult?.landmarks ?? []).map((points) => ({ points, source: "full", fresh: true }));
-  cam.tileResults.forEach((entry, i) => {
-    if (!entry || now - entry.timestamp > 600) return;
-    entry.landmarks.forEach((points) => {
-      if (isDuplicatePerson(points, people)) return;
-      people.push({ points, source: "tile", fresh: i === scannedTile });
-    });
-  });
-  return people;
-}
-
-// Takes this tick's merged people list for one camera (full-frame pose + any
-// distant people found by the tile scan) and updates movement, hand-over-
-// mouth, and the stick-figure drawing for each of them. Stores the camera's
-// movement total for the shared room-movement meter to pick up.
+// Process each fresh pose observation and its hand-over-mouth candidates.
 function trackBodies(cam, people, now, headBoxesAligned, vw, vh) {
   const used = new Set();
   let totalSpeed = 0;
-  const tracked = people.map((person, i) => {
-    const points = person.points;
+  const tracked = people.map((points, i) => {
     const shoulderL = points[11], shoulderR = points[12];
     const shoulder = { x: (shoulderL.x + shoulderR.x) / 2, y: (shoulderL.y + shoulderR.y) / 2 };
     const track = matchBodyTrack(cam, shoulder, used, now);
-    // A tile person who wasn't just re-scanned this tick keeps their last
-    // known speed instead of recomputing it from a stale comparison.
-    if (person.fresh) {
-      updateMovement(track, points, now);
-    }
+    updateMovement(track, points, now, vw / vh);
     totalSpeed += track.speed;
     return { points, track, headBox: headBoxesAligned[i], ...handNearMouth(points) };
   });
 
   // For each person whose pose-estimated hand is actually close to their
   // mouth, zoom in on a box around their head (1.5x bigger) and detect hands
-  // on just that crop, so a small, distant hand is still found. People with
+  // on that crop to resolve fingers around the mouth. People with
   // no usable head box fall back to one shared full-frame hand pass.
   let fallbackHands = null;
   const activeHandBoxes = [];
@@ -1572,13 +1552,13 @@ function trackBodies(cam, people, now, headBoxesAligned, vw, vh) {
 
   tracked.forEach(({ points, track, near, mouth, scale, hands }) => {
     updateCover(cam, track, points, near, mouth, scale, hands, now, vw, vh);
-    drawBody(cam, points, track, now);
   });
   cam.bodyTracks = cam.bodyTracks.filter((t) => now - t.seen <= forgetWindow());
   if ($("showZoom").checked) {
     drawZoomBoxes(cam, activeHandBoxes, HAND_BOX_COLOR);
   }
 
+  cam.bodyDraw = tracked;
   cam.totalSpeed = totalSpeed;
   cam.lastProcessedAt = now;
 }
@@ -1637,27 +1617,14 @@ function drawZoomBoxes(cam, boxes, color) {
   ctx.restore();
 }
 
-// Faintly outlines the section currently being scanned for distant people,
-// so it's visible that the scan is rotating around the frame.
-function drawTileOutline(cam, tile) {
-  const ctx = cam.ctx;
-  const w = cam.canvas.width;
-  const unit = w / 1280;
-  ctx.save();
-  ctx.setLineDash([3 * unit, 3 * unit]);
-  ctx.strokeStyle = "rgba(160,160,160,0.4)";
-  ctx.lineWidth = 1 * unit;
-  ctx.strokeRect(w - (tile.x + tile.w), tile.y, tile.w, tile.h);
-  ctx.restore();
-}
-
 // Picks the next camera (in rotation) that has a frame it hasn't processed
 // yet. With N cameras, each one gets processed roughly every Nth tick.
 function pickNextCameraWithFrame() {
   for (let n = 0; n < cameras.length; n++) {
     const idx = (rrIndex + n) % cameras.length;
     const cam = cameras[idx];
-    if (cam.video.readyState >= 2 && cam.video.currentTime !== cam.lastVideoTime) {
+    if (cam.video.readyState >= 2 && cam.video.currentTime !== cam.lastVideoTime &&
+        performance.now() - cam.lastFrameAt >= TRACK_INTERVAL_MS) {
       rrIndex = (idx + 1) % cameras.length;
       return cam;
     }
@@ -1665,73 +1632,53 @@ function pickNextCameraWithFrame() {
   return null;
 }
 
-// Draws and runs detection for exactly one camera's newest frame. Other
-// cameras simply keep showing whatever they last drew.
+// The native video keeps playing between inference updates. The canvas
+// carries only annotations and is refreshed on fresh camera frames.
 function processCamera(cam, now) {
   cam.lastVideoTime = cam.video.currentTime;
+  cam.lastFrameAt = now;
   const vw = cam.video.videoWidth, vh = cam.video.videoHeight;
-
-  // Draw the picture first, so an error in detection below never leaves a
-  // black screen -- worst case, this camera just skips a tick.
-  cam.ctx.save();
-  cam.ctx.translate(cam.canvas.width, 0);
-  cam.ctx.scale(-1, 1);
-  cam.ctx.drawImage(cam.video, 0, 0, cam.canvas.width, cam.canvas.height);
-  cam.ctx.restore();
+  cam.ctx.clearRect(0, 0, cam.canvas.width, cam.canvas.height);
 
   try {
-    // Pose runs first, both full-frame and one rotating section (for distant
-    // people); the head boxes below, and the movement/hand stuff later on,
-    // all reuse these results instead of detecting again.
-    const poseResult = cam.poseLandmarker ? cam.poseLandmarker.detectForVideo(cam.video, now) : null;
-    const scannedTile = scanPoseTile(cam, now, vw, vh);
-    const people = buildPeople(cam, poseResult, now, scannedTile);
-    cam.lastPeopleCount = people.length;
+    const freshPose = cam.poseLandmarker && now - cam.lastPoseAt >= POSE_INTERVAL_MS;
+    if (freshPose) {
+      const result = cam.poseLandmarker.detectForVideo(cam.video, now);
+      const minimum = Number($("nearWidth").value) / 100;
+      cam.posePoints = result.landmarks.filter((points) => shoulderWidth(points, vw / vh) >= minimum);
+      cam.lastPoseAt = now;
+      cam.lastPeopleCount = cam.posePoints.length;
+    }
+    const people = cam.posePoints;
+    const headBoxes = people.map((points) => headBox(points, vw, vh));
+    const result = cam.faceLandmarker.detectForVideo(cam.video, now);
+    const faces = result.faceLandmarks.flatMap((points, i) => {
+      const width = Math.hypot(points[234].x - points[454].x, (points[234].y - points[454].y) * vh / vw);
+      if (width < Number($("nearWidth").value) / 240) return [];
+      return [{ points, categories: result.faceBlendshapes[i]?.categories ?? [] }];
+    });
 
-    // Kept index-aligned with `people` so trackBodies can look up a person's
-    // own head box by their index in that list.
-    const headBoxesAligned = people.map((p) => headBox(p.points, vw, vh));
-    const headBoxes = headBoxesAligned.filter(Boolean);
-
-    // If we have usable head boxes, zoom in on each one and detect faces on
-    // the crop (full size, so a distant face isn't just a handful of
-    // pixels), then also run one full-frame pass to catch anyone pose
-    // missed entirely. If pose found nobody, just use the full-frame pass.
-    let faces;
-    if (cropLandmarker && headBoxes.length) {
-      const cropFaces = headBoxes.map((box) => {
+    // A crop is a recovery pass for a nearby body the face model missed.
+    // Running at most one recovery crop per pose sample caps worst-case cost.
+    if (freshPose && cropLandmarker) {
+      const missing = headBoxes.filter((box) => box && !faces.some(({ points }) => {
+        const nose = points[1];
+        return Math.hypot(nose.x * vw - box.x - box.size / 2,
+          nose.y * vh - box.y - box.size / 2) < box.size * 0.45;
+      }));
+      const box = missing.length ? missing[Math.floor(now / POSE_INTERVAL_MS) % missing.length] : null;
+      if (box) {
         cropCtx.drawImage(cam.video, box.x, box.y, box.size, box.size, 0, 0, CROP_SIZE, CROP_SIZE);
-        const result = cropLandmarker.detect(cropCanvas);
-        const points = result.faceLandmarks[0];
-        if (!points) return null;
-        const mapped = points.map((p) => ({
+        const crop = cropLandmarker.detect(cropCanvas);
+        const points = crop.faceLandmarks[0]?.map((p) => ({
           x: (box.x + p.x * box.size) / vw,
           y: (box.y + p.y * box.size) / vh,
-          z: p.z,
         }));
-        return { points: mapped, categories: result.faceBlendshapes[0]?.categories ?? [] };
-      }).filter(Boolean);
-
-      const fullResult = cam.faceLandmarker.detectForVideo(cam.video, now);
-      const extraFaces = fullResult.faceLandmarks.map((points, i) => ({
-        points,
-        categories: fullResult.faceBlendshapes[i]?.categories ?? [],
-      })).filter((face) => {
-        const nose = face.points[1];
-        const insideBox = headBoxes.some((box) => {
-          const nx = nose.x * vw, ny = nose.y * vh;
-          return nx >= box.x && nx <= box.x + box.size && ny >= box.y && ny <= box.y + box.size;
-        });
-        const nearCropFace = cropFaces.some((cf) => Math.hypot(cf.points[1].x - nose.x, cf.points[1].y - nose.y) < 0.04);
-        return !insideBox && !nearCropFace;
-      });
-      faces = cropFaces.concat(extraFaces);
-    } else {
-      const result = cam.faceLandmarker.detectForVideo(cam.video, now);
-      faces = result.faceLandmarks.map((points, i) => ({
-        points,
-        categories: result.faceBlendshapes[i]?.categories ?? [],
-      }));
+        if (points && !faces.some((face) => Math.hypot(face.points[1].x - points[1].x,
+          face.points[1].y - points[1].y) < 0.035)) {
+          faces.push({ points, categories: crop.faceBlendshapes[0]?.categories ?? [] });
+        }
+      }
     }
 
     const used = new Set();
@@ -1749,26 +1696,14 @@ function processCamera(cam, now) {
 
     cam.tracks = cam.tracks.filter((t) => {
       if (now - t.seen <= forgetWindow()) return true;
-      endYawn(t, now);
+      endYawn(t);
       return false;
     });
     cam.lastLead = lead;
 
-    if (cam.poseLandmarker) {
-      trackBodies(cam, people, now, headBoxesAligned, vw, vh);
-    } else {
-      cam.totalSpeed = 0;
-    }
-    if ($("showZoom").checked) {
-      const fullBoxes = [], tileBoxes = [];
-      headBoxesAligned.forEach((box, i) => {
-        if (!box) return;
-        (people[i].source === "tile" ? tileBoxes : fullBoxes).push(box);
-      });
-      drawZoomBoxes(cam, fullBoxes, COLORS.idle);
-      drawZoomBoxes(cam, tileBoxes, "#ffb347");
-      if (cam.lastScannedTile) drawTileOutline(cam, cam.lastScannedTile);
-    }
+    if (freshPose) trackBodies(cam, people, now, headBoxes, vw, vh);
+    for (const { points, track } of cam.bodyDraw ?? []) drawBody(cam, points, track, now);
+    if ($("showZoom").checked) drawZoomBoxes(cam, headBoxes.filter(Boolean), COLORS.idle);
   } catch (err) {
     if (now - cam.lastErrorAt > 1000) {
       console.error(err);
@@ -1785,7 +1720,6 @@ function loop() {
     const cam = pickNextCameraWithFrame();
     if (cam) processCamera(cam, now);
   }
-  updateRoomMovement(now);
   updatePeopleCount();
   updateLeadReadout();
 }
