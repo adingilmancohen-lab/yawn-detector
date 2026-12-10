@@ -89,6 +89,21 @@ const PLATE = {
 let S = defaults();       // current settings
 let sh;                   // the light shader
 let awake = 100, awakeTarget = 100;
+let yawnAt = -Infinity;
+let activity = 0, movementAt = -Infinity;
+let visualAwake = 1, idleClock = 0, danceClock = 0;
+let movementActive = false, danceDemo = false;
+let danceMode = "auto", latestMovementAt = -Infinity;
+let movementReadout = '';
+let musicBeatAt = -Infinity, pendingBeatAt = null, lastWaveAt = -Infinity;
+let waveIndex = 0;
+const waveStarts = Array(4).fill(-Infinity);
+
+function launchWave(t) {
+  waveStarts[waveIndex] = danceClock - Math.max(0, millis() / 1000 - t);
+  waveIndex = (waveIndex + 1) % waveStarts.length;
+  lastWaveAt = t;
+}
 let detectorAwakeAt = -1e9;
 let servo = 100;          // the awake level as the servos have reached it (lagged)
 let rise = 0, prevRise = 0, inhaleAmp = 0, exhaleAmp = 0;
@@ -122,6 +137,8 @@ uniform vec4 uCal, uSheet, uSq;
 uniform float uHalf[14];
 uniform float uMargin, uSurround, uDrift, uMaster, uTime, uPreview;
 uniform float uPalette, uFrost, uVeins, uAwake, uInPhase, uOutPhase;
+uniform float uYawnPhase, uDance, uDanceTime;
+uniform vec4 uWaveAges;
 uniform vec3 uPal[5];
 uniform vec3 uFrostCol;
 
@@ -169,6 +186,19 @@ vec3 woodLook(float X, float Y, float within, float onStrip, float onSheet) {
   vec3 frame = vec3(0.78, 0.65, 0.48) * (1.0 + 0.6 * grain);
   vec3 board = vec3(0.90, 0.90, 0.88);
   return mix(mix(board, frame, onSheet), strips, onStrip);
+}
+
+// An elongated crest with a trough and a following crest. The distortion
+// bends each wave front as it crosses the already-moving color field.
+float danceWave(vec2 p, vec2 origin, float age) {
+  vec2 offset = (p - origin) * vec2(1.25, 0.84);
+  offset.y += 0.075 * sin(offset.x * 10.0 - 4.5 * age);
+  float distance = length(offset);
+  float phase = (distance - age * 0.73) * 19.0;
+  float width = mix(0.13, 0.21, uAwake);
+  float front = exp(-pow((distance - age * 0.73 + 0.095) / width, 2.0));
+  return front * sin(phase) * smoothstep(0.0, 0.09, age)
+       * (1.0 - smoothstep(1.0, 1.6, age));
 }
 
 void main() {
@@ -288,6 +318,15 @@ void main() {
     // Lamp: the detector's lamp color in two soft tones, drifting (v1.3).
     pal = mix(mix(hue, vec3(1.0), 0.35), mix(hue, vec3(1.0, 0.62, 0.86), 0.6), n * uDrift);
   }
+  // At full Awake, use the original frosted palette. Lower levels
+  // gradually take on a muted plum tint.
+  float tonePosition = 0.5 + 0.5 * sin(si.x * 3.2 - si.y * 2.4 + 2.0 * n);
+  float warming = smoothstep(0.08, 0.55, uAwake);
+  float vivid = smoothstep(0.48, 0.96, uAwake);
+  vec3 ember = mix(vec3(0.24, 0.08, 0.46), vec3(0.66, 0.16, 0.24), tonePosition);
+  vec3 rose = mix(vec3(0.62, 0.26, 0.46), vec3(0.91, 0.40, 0.38), tonePosition);
+  pal = mix(pal, mix(ember, rose, warming), 0.68 * (1.0 - vivid));
+
   vec3 col = pal * moodLevel * lift * mix(uSurround, uBase, inside) * halo * (0.85 + 0.3 * (n - 0.5));
   col *= 1.0 - 0.5 * uVeins * veins;
 
@@ -307,8 +346,9 @@ void main() {
 
   // 3. Inhale: bands run from the moving end(s) to the crest as the strips
   //    rise, arriving when the hump is full, fading as they arrive.
-  float wave = exp(-pow((v - (uCrest + (1.0 - uCrest) * (1.0 - uInPhase))) / 0.08, 2.0));
-  if (uMoving > 1.5) wave = max(wave, exp(-pow((v - uCrest * uInPhase) / 0.08, 2.0)));
+  float breathWidth = mix(0.058, 0.105, uAwake);
+  float wave = exp(-pow((v - (uCrest + (1.0 - uCrest) * (1.0 - uInPhase))) / breathWidth, 2.0));
+  if (uMoving > 1.5) wave = max(wave, exp(-pow((v - uCrest * uInPhase) / breathWidth, 2.0)));
   fx += mix(pal, vec3(1.0), 0.6) * 0.6 * uInhale * wave * sin(3.14159 * uInPhase);  // fades in and out
 
   // 4. Memory at rest: kept strips keep a faint warm glow between yawns.
@@ -319,7 +359,45 @@ void main() {
   //    strip ends onto the frame and board, fading as it goes.
   float spread = uOutPhase;                        // 0 at the crest, 1 at the far corners
   float ring = exp(-pow((ringD - spread) / (0.06 + 0.12 * spread), 2.0));
-  col += mix(pal, vec3(1.0), 0.5) * 0.5 * uExhale * smoothstep(0.0, 0.15, spread) * (1.0 - smoothstep(0.6, 1.0, spread)) * ring * mix(0.5, 1.0, inside) * halo;
+  col += (1.0 - uDance) * mix(pal, vec3(1.0), 0.5) * 0.5 * uExhale * smoothstep(0.0, 0.15, spread) * (1.0 - smoothstep(0.6, 1.0, spread)) * ring * mix(0.5, 1.0, inside) * halo;
+
+  // Each counted yawn sends a violet wave inward, followed by an amber crest.
+  float yawnWave = exp(-pow((ringD - (1.0 - uYawnPhase) * 1.15) / 0.15, 2.0));
+  float yawnFade = smoothstep(0.0, 0.07, uYawnPhase) * (1.0 - smoothstep(0.62, 1.0, uYawnPhase));
+  vec3 sleepy = vec3(0.32, 0.12, 0.68);
+  col = mix(col, sleepy * (0.25 + 0.9 * yawnWave) * inside, yawnFade * 0.68);
+  col += vec3(1.0, 0.35, 0.57) * yawnWave * yawnFade * 0.65 * halo;
+  col += vec3(1.0, 0.57, 0.19) * crest * inside * yawnFade * uYawnPhase * 0.55;
+
+  // Four offset sources send interleaving waves across the panel.
+  vec4 waves = vec4(
+    danceWave(si, vec2(0.20, 0.18), uWaveAges.x),
+    danceWave(si, vec2(0.80, 0.78), uWaveAges.y),
+    danceWave(si, vec2(0.77, 0.24), uWaveAges.z),
+    danceWave(si, vec2(0.22, 0.75), uWaveAges.w)
+  );
+  float surge = dot(waves, vec4(0.95));
+  float bend = 1.2 * sin(si.y * 9.0 + uDanceTime * 4.0) + 2.4 * surge;
+  float rollingX = sin(si.x * 16.0 + bend - uDanceTime * 7.0);
+  float rollingY = sin(si.y * 12.0 - si.x * 5.0 + surge * 2.0 + uDanceTime * 6.0);
+  float roll = 0.62 * rollingX + 0.38 * rollingY;
+  vec3 water = mix(vec3(0.035, 0.055, 0.48), vec3(0.02, 0.92, 0.68),
+                   smoothstep(-0.48, 0.56, roll));
+  vec3 crests = max(waves.x, 0.0) * vec3(0.12, 0.92, 1.00)
+               + max(waves.y, 0.0) * vec3(1.00, 0.08, 0.53)
+               + max(waves.z, 0.0) * vec3(1.00, 0.64, 0.08)
+               + max(waves.w, 0.0) * vec3(0.12, 0.94, 0.40);
+  float rollingLight = smoothstep(-0.55, 0.85, roll + surge * 0.7);
+  float trough = mix(0.19, 0.64, vivid) + mix(0.81, 0.36, vivid) * rollingLight;
+  water = mix(water * vec3(0.48, 0.5, 1.0) + ember * 0.38, water, warming);
+  vec3 brightWave = mix(vec3(1.0, 0.36, 0.43), vec3(1.0, 0.76, 0.78), rollingLight);
+  water = mix(water, brightWave, vivid);
+  crests = mix(crests * vec3(0.67, 0.5, 0.91), crests, warming);
+  float crestEnergy = dot(max(waves, vec4(0.0)), vec4(0.55));
+  crests = mix(crests, crestEnergy * mix(vec3(1.0, 0.47, 0.59), vec3(1.0, 0.88, 0.88), rollingLight), vivid);
+  vec3 danceLight = water * trough * mix(0.18, 1.0, inside)
+                  + crests * mix(0.21, 0.94, inside);
+  col = mix(col, danceLight * halo * mix(0.70, 1.30, uAwake), uDance);
 
   col *= uMaster;
 
@@ -335,6 +413,8 @@ void main() {
 // ---------------------------------------------------------------- setup
 function setup() {
   loadSettings();
+  const q = new URLSearchParams(location.search);
+  danceDemo = q.get("dance") === "1";
   pixelDensity(1);
   const stage = document.getElementById("stage");
   const cnv = createCanvas(windowWidth, windowHeight, WEBGL);
@@ -343,7 +423,7 @@ function setup() {
   noStroke();
   sh = createShader(VERT, FRAG);
   Calib.init(stage, {
-    key: CORNERS_KEY, margin: MARGIN, autoStart: true,
+    key: CORNERS_KEY, margin: MARGIN,
     names: ["the inner corner of one corner square",
             "the inner corner of the next corner square ALONG the strips",
             "the next one, going around",
@@ -354,10 +434,10 @@ function setup() {
 
   // URL settings for testing (not saved):
   //   ?shape=plate|rect ?moving=right|left|both ?awake=30 ?yawn=1 ?test=1 ?rot=1 ?mem=4 ?help=0
-  const q = new URLSearchParams(location.search);
   if (q.has("shape")) S.shape = q.get("shape") === "rect" ? "rect" : "plate";
   if (MOVING.includes(q.get("moving"))) S.moving = q.get("moving");
   if (q.has("awake")) servo = awake = awakeTarget = constrain(Number(q.get("awake")), 0, 100);
+  visualAwake = awake / 100;
   prevRise = rise = constrain(1 - servo / 100, 0, 1);   // start still, at that height
   if (q.has("rot")) S.rot = Number(q.get("rot")) % 4;
   if (q.has("test")) testView = q.get("test") === "1";
@@ -379,6 +459,14 @@ function draw() {
   // local target (fake yawns and Up/Down) at the detector's own 20 points a second.
   if (detectorLive(t)) awake = awakeTarget;
   else awake += constrain(awakeTarget - awake, -20 * dt, 20 * dt);
+
+  // Integrate the speed change so the drifting colors and wave fronts
+  // keep their position when Awake changes.
+  visualAwake += (awake / 100 - visualAwake) * (1 - Math.exp(-dt / 0.35));
+  const idlePace = 0.55 + 1.05 * visualAwake;
+  const dancePace = 0.72 + 0.76 * visualAwake;
+  idleClock += dt * idlePace;
+  danceClock += dt * dancePace;
 
   // How far up the hump is, 0 (flat) to 1 (fully bulged): the awake level as
   // the servos follow it. The Arduino glides 5% of the way to each new level
@@ -402,22 +490,38 @@ function draw() {
     // Each movement sends its own band or ring: the phase runs 0 to 1 while
     // the hump moves, then waits at 1 (dark) until it is still and resets.
     // Only a strong, continuing movement starts another band or ring.
-    inPhase = advance(inPhase, inhaleAmp, dt / BAND_TIME);
-    outPhase = advance(outPhase, exhaleAmp, dt / RING_TIME);
+    inPhase = advance(inPhase, inhaleAmp, dt * idlePace / BAND_TIME);
+    outPhase = advance(outPhase, exhaleAmp, dt * idlePace / RING_TIME);
   }
   prevRise = rise;
 
   const fade = Math.exp(-dt / MEM_FADE);
   for (let i = 0; i < MAX_STRIPS; i++) mem[i] *= fade;
 
+  const yawning = t - yawnAt < 2;
+  const dancing = !yawning && (danceDemo || (movementActive && t - movementAt < 1.2));
+  const intensity = dancing ? 1 : 0;
+  activity += (intensity - activity) * (1 - Math.exp(-dt / (dancing ? 0.075 : 0.37)));
+  const wallNow = Date.now();
+  if (pendingBeatAt !== null && wallNow >= pendingBeatAt) {
+    musicBeatAt = pendingBeatAt;
+    pendingBeatAt = null;
+    if (dancing && t - lastWaveAt > 0.17) launchWave(t);
+  }
+  if (dancing && wallNow - musicBeatAt > 650 && t - lastWaveAt > 60 / (92 + 52 * visualAwake)) launchWave(t);
+
   shader(sh);
+  sh.setUniform("uYawnPhase", constrain((t - yawnAt) / 2, 0, 1));
+  sh.setUniform("uDance", yawning ? 0 : activity);
+  sh.setUniform("uWaveAges", waveStarts.map((start) => constrain(danceClock - start, 0, 1.6)));
   sh.setUniform("uRes", [width * pixelDensity(), height * pixelDensity()]);
   sh.setUniform("uRot", S.rot);
   sh.setUniform("uStrips", S.strips);
   sh.setUniform("uCrest", S.crest);
   sh.setUniform("uRise", rise);
-  sh.setUniform("uInhale", inhaleAmp);
-  sh.setUniform("uExhale", exhaleAmp);
+  const breathStrength = 0.68 + 0.48 * visualAwake;
+  sh.setUniform("uInhale", inhaleAmp * breathStrength);
+  sh.setUniform("uExhale", exhaleAmp * breathStrength);
   sh.setUniform("uInPhase", inPhase);
   sh.setUniform("uOutPhase", outPhase);
   sh.setUniform("uGlow", S.glow);
@@ -436,13 +540,14 @@ function draw() {
   sh.setUniform("uSurround", S.surround);
   sh.setUniform("uDrift", S.drift);
   sh.setUniform("uMaster", S.master);
-  sh.setUniform("uTime", t % 3600);
+  sh.setUniform("uTime", idleClock);
+  sh.setUniform("uDanceTime", danceClock);
   sh.setUniform("uPalette", S.palette === "frosted" ? 1 : 0);
   sh.setUniform("uPal", PALETTE.flat().map((x) => x / 255));
   sh.setUniform("uFrostCol", FROST.map((x) => x / 255));
   sh.setUniform("uFrost", S.frost);
   sh.setUniform("uVeins", S.veins);
-  sh.setUniform("uAwake", awake / 100);
+  sh.setUniform("uAwake", visualAwake);
   sh.setUniform("uPreview", preview ? 1 : 0);
   sh.setUniform("uCal", PLATE.cal);
   sh.setUniform("uSq", PLATE.squares);
@@ -485,6 +590,10 @@ function lampColor(level) {
 // ---------------------------------------------------------------- events
 function yawn(source) {
   const t = millis() / 1000;
+  yawnAt = t;
+  activity = 0;
+  waveStarts.fill(-Infinity);
+  lastWaveAt = -Infinity;
   yawnCount += 1;
   remember();
   // With the detector running, it owns the awake level; without it, lower it here.
@@ -510,20 +619,74 @@ function detectorLive(t) {
 //   { type: "yawn" }                  a counted yawn
 //   { type: "awake", value: 0-100 }   the detector's awake level
 function listenToDetector() {
-  try {
-    const channel = new BroadcastChannel("yawn-room");
-    channel.onmessage = (ev) => {
-      const m = ev.data || {};
-      const t = millis() / 1000;
-      if (m.type === "yawn") yawn("detector");
-      else if (m.type === "awake" && typeof m.value === "number") {
-        awakeTarget = constrain(m.value, 0, 100);
+  const received = new Set();
+  function receive(m) {
+    if (!m) return;
+    if (m.id) {
+      if (received.has(m.id)) return;
+      received.add(m.id);
+      if (received.size > 256) received.delete(received.values().next().value);
+    }
+    const t = millis() / 1000;
+    if (m.type === "yawn") yawn("detector");
+    else if (m.type === "movement" && Number.isFinite(m.value)) {
+      if (Number.isFinite(m.at)) {
+        if (m.at < latestMovementAt) return;
+        latestMovementAt = m.at;
+      }
+      danceMode = m.danceMode ?? "auto";
+      const active = m.active ?? m.value > 0;
+      if (active && (!movementActive || t - movementAt > 1.2)) {
+        launchWave(t - 0.11);
+        launchWave(t);
+      }
+      movementActive = active;
+      movementAt = t;
+      if (Number.isFinite(m.awake)) {
+        awakeTarget = constrain(m.awake, 0, 100);
         detectorAwakeAt = t;
       }
-    };
+      if (Number.isFinite(m.score) && Number.isFinite(m.threshold)) {
+        movementReadout = ` (${Math.round(m.score)}% / ${m.threshold}% threshold)`;
+      }
+    } else if (m.type === "beat" && danceMode !== "stop" && Number.isFinite(m.at) && m.at >= Date.now() - 250) {
+      // The music only sends beats from its dance arrangement. Treat a live
+      // beat as activity too, so a playing dance track always has waves.
+      movementActive = true;
+      movementAt = t;
+      pendingBeatAt = m.at;
+    } else if (m.type === "awake" && typeof m.value === "number") {
+      awakeTarget = constrain(m.value, 0, 100);
+      detectorAwakeAt = t;
+    }
+  }
+  try {
+    const channel = new BroadcastChannel("yawn-room");
+    channel.onmessage = (ev) => receive(ev.data);
   } catch (err) {
     noChannel = true;
   }
+
+  // The local server also relays events across localhost/127.0.0.1,
+  // different browser profiles and windows that cannot share the channel.
+  let cursor = 0;
+  async function poll() {
+    let interval = 120;
+    try {
+      const response = await fetch(`/room-events?after=${cursor}`, { cache: "no-store" });
+      if (response.ok) {
+        const batch = await response.json();
+        cursor = batch.cursor;
+        batch.events.forEach(receive);
+      } else {
+        interval = 1500;
+      }
+    } catch {
+      interval = 1500;
+    }
+    setTimeout(poll, interval);
+  }
+  poll();
 }
 
 function keyPressed() {
@@ -591,10 +754,13 @@ function updateStatus(t) {
   if (t - statusAt < 0.5) return;  // refresh twice a second
   statusAt = t;
   const detector = noChannel ? "this browser has no BroadcastChannel" : detectorLive(t) ? "live" : "not heard yet";
+  const motion = t - yawnAt < 2 ? "yawn animation"
+    : danceDemo ? "waves (preview)" : danceMode === "stop" ? "dance stopped" : t - movementAt >= 1.2
+    ? "waiting for detector" : movementActive ? "waves active" : "below threshold";
   const ends = { right: "right end moves", left: "left end moves", both: "both ends move" }[S.moving];
   document.getElementById("status").textContent =
     `awake ${Math.round(awake)}${detectorLive(t) ? " (detector)" : " (local)"} · hump ${Math.round(rise * 100)}% ` +
-    `(servos about ${Math.trunc(servo * 1.4) + 20}°) · ${yawnCount} yawn${yawnCount === 1 ? "" : "s"}, last ${lastYawn} · detector: ${detector} · ` +
+    `(servos about ${Math.trunc(servo * 1.4) + 20}°) · ${yawnCount} yawn${yawnCount === 1 ? "" : "s"}, last ${lastYawn} · detector: ${detector} · movement: ${motion}${movementReadout} · ` +
     (S.shape === "plate" ? `plate, ${ends}` : `rectangle, turned ${S.rot}/4, ${ends}`) +
     ` · ${S.palette} colors · memory ${S.memory ? "on" : "off"} · ${Math.round(frameRate())} fps` +
     (Calib.isActive() ? " · CALIBRATING" : "") + (preview ? " · WOOD PREVIEW (laptop only; press W before projecting)" : "");
