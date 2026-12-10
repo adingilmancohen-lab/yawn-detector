@@ -18,7 +18,8 @@
   .stage { position: relative; aspect-ratio: 16 / 9; background: #000; border: 4px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
   .stage.flash { border-color: var(--yawn); }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  video { display: none; }
+  /* The live video plays at full speed underneath; the canvas on top only holds the dots and boxes. */
+  .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); }
   .intro { position: relative; z-index: 1; display: grid; gap: 12px; justify-items: center; text-align: center; padding: 20px; max-width: 46ch; }
   .intro p { margin: 0; color: var(--muted); }
   .banner { position: absolute; z-index: 2; top: 16px; left: 50%; transform: translateX(-50%); background: var(--yawn); color: #1c0509; font-size: 28px; font-weight: 800; padding: 6px 22px; border-radius: 6px; }
@@ -81,11 +82,12 @@
       <div id="lamp"></div>
       <label class="check"><input id="hum" type="checkbox" checked> Play the hum</label>
       <div class="count">
-        <button class="quiet" id="connectArduino">Connect light &amp; bubbles</button>
+        <button class="quiet" id="connectArduino">Connect servos &amp; bubbles</button>
         <span class="label" id="arduinoStatus">Not connected</span>
         <p class="label" id="arduinoDebug" style="font-family: monospace; white-space: pre-line; margin: 6px 0 0;"></p>
         <pre id="arduinoSentLog" style="font-family: monospace; font-size: 12px; max-height: 12em; overflow-y: auto; margin: 6px 0 0; padding: 6px; border: 1px solid #8884; border-radius: 6px;">Every message sent to the Arduino will appear here (newest on top).</pre>
       </div>
+      <p class="label" style="display:block;margin:6px 0 0">Demo keys (click this page first): <b>Space</b> = fake a yawn, <b>R</b> = room back to awake</p>
       <div class="label"><span>People found</span><span id="peopleCount">0</span></div>
       <div>
         <div class="label"><span>Room movement</span><span id="movementValue">0</span></div>
@@ -118,6 +120,20 @@
           <option value="full" selected>Full (default)</option>
           <option value="lite">Lite (faster)</option>
         </select>
+      </label>
+      <label class="field">
+        <span class="label"><span>People followed per camera (closest first)</span><span id="maxPeopleValue"></span></span>
+        <div class="sliderBox">
+          <input id="maxPeople" type="range" min="1" max="4" step="1" value="2">
+          <div class="tick" id="maxPeopleTick"></div>
+        </div>
+      </label>
+      <label class="field">
+        <span class="label"><span>Ignore people smaller than (% of picture width)</span><span id="minPersonSizeValue"></span></span>
+        <div class="sliderBox">
+          <input id="minPersonSize" type="range" min="0" max="40" step="1" value="10">
+          <div class="tick" id="minPersonSizeTick"></div>
+        </div>
       </label>
       <label class="field">
         <span class="label"><span>How wide counts as open</span><span id="thresholdValue"></span></span>
@@ -157,7 +173,7 @@
       <label class="field">
         <span class="label"><span>How fast movement raises it</span><span id="moveRateValue"></span></span>
         <div class="sliderBox">
-          <input id="moveRate" type="range" min="0.01" max="1" step="0.01" value="0.03">
+          <input id="moveRate" type="range" min="0.01" max="1" step="0.01" value="0.1">
           <div class="tick" id="moveRateTick"></div>
         </div>
       </label>
@@ -178,6 +194,7 @@
       <label class="check"><input id="ignoreSmile" type="checkbox" checked> Ignore big smiles and laughs</label>
       <label class="check"><input id="beep" type="checkbox" checked> Beep on each yawn</label>
       <label class="check"><input id="showZoom" type="checkbox"> Show zoom boxes</label>
+      <label class="check"><input id="scanFar" type="checkbox"> Search for far-away people (slower)</label>
     </div>
 
     <div class="card">
@@ -214,7 +231,7 @@ const COVER_GRACE_MS = 300; // own short grace for an uncovered mouth, separate 
 const YAWN_MERGE_MS = 3000;  // a second yawn trigger this soon after the last one doesn't count again
 const COLORS = { idle: "#7fd0ff", opening: "#ffc857", yawn: "#ff5d73" };
 const HAND_BOX_COLOR = "#c79bff"; // zoom box color for hand crops, distinct from the face ones
-const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 11, moveThreshold: 20, moveRate: 0.03, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0 };
+const DEFAULTS = { threshold: 0.35, holdSeconds: 0.75, yawnStep: 11, moveThreshold: 20, moveRate: 0.1, coverSeconds: 1, gapThreshold: 0.4, forgiveSeconds: 1.0, maxPeople: 2, minPersonSize: 10 };
 const CROP_SIZE = 256; // size of the square crop we zoom in on each head with
 const MAX_CAMERAS = 4;
 // 15 pictures a second instead of 30: halves how much of a USB port each camera
@@ -276,6 +293,10 @@ function showSettings() {
   const coverSeconds = Number($("coverSeconds").value);
   const gapThreshold = Number($("gapThreshold").value);
   const forgiveSeconds = Number($("forgiveSeconds").value);
+  const maxPeople = Number($("maxPeople").value);
+  const minPersonSize = Number($("minPersonSize").value);
+  $("maxPeopleValue").textContent = maxPeople + (isDefault(maxPeople, DEFAULTS.maxPeople) ? " (default)" : "");
+  $("minPersonSizeValue").textContent = (minPersonSize === 0 ? "off" : `${minPersonSize}%`) + (isDefault(minPersonSize, DEFAULTS.minPersonSize) ? " (default)" : "");
   $("thresholdValue").textContent = threshold.toFixed(2) + (isDefault(threshold, DEFAULTS.threshold) ? " (default)" : "");
   $("holdSecondsValue").textContent = `${holdSeconds.toFixed(2)} s` + (isDefault(holdSeconds, DEFAULTS.holdSeconds) ? " (default)" : "");
   $("yawnStepValue").textContent = yawnStep + (isDefault(yawnStep, DEFAULTS.yawnStep) ? " (default)" : "");
@@ -296,6 +317,8 @@ $("moveRate").addEventListener("input", showSettings);
 $("coverSeconds").addEventListener("input", showSettings);
 $("gapThreshold").addEventListener("input", showSettings);
 $("forgiveSeconds").addEventListener("input", showSettings);
+$("maxPeople").addEventListener("input", showSettings);
+$("minPersonSize").addEventListener("input", showSettings);
 showSettings();
 
 // Places the small tick under a slider at its default value, once.
@@ -312,6 +335,8 @@ setTick("moveRate", DEFAULTS.moveRate);
 setTick("coverSeconds", DEFAULTS.coverSeconds);
 setTick("gapThreshold", DEFAULTS.gapThreshold);
 setTick("forgiveSeconds", DEFAULTS.forgiveSeconds);
+setTick("maxPeople", DEFAULTS.maxPeople);
+setTick("minPersonSize", DEFAULTS.minPersonSize);
 
 $("resetTuning").addEventListener("click", () => {
   $("threshold").value = DEFAULTS.threshold;
@@ -322,6 +347,9 @@ $("resetTuning").addEventListener("click", () => {
   $("coverSeconds").value = DEFAULTS.coverSeconds;
   $("gapThreshold").value = DEFAULTS.gapThreshold;
   $("forgiveSeconds").value = DEFAULTS.forgiveSeconds;
+  $("maxPeople").value = DEFAULTS.maxPeople;
+  $("minPersonSize").value = DEFAULTS.minPersonSize;
+  $("scanFar").checked = false;
   if ($("poseModel").value !== "full") {
     $("poseModel").value = "full";
     $("poseModel").dispatchEvent(new Event("change")); // swaps the body tracker if it's running
@@ -357,7 +385,7 @@ function ensureAudio() {
 }
 
 // Updates the readout, the lamp, and (if the hum has started) its volume.
-// --- Arduino (LED matrix + bubble relay) over USB, using Chrome's Web Serial ---
+// --- Arduino (servos + bubble relay) over USB, using Chrome's Web Serial ---
 // The page sends plain text lines: "A<0-100>" for the awake level, "Y" for a yawn.
 let serialWriter = null;
 let arduinoReady = false;
@@ -447,7 +475,11 @@ async function readArduino(port) {
         if (line) { arduinoDebug.lastReply = `${line} at ${new Date().toLocaleTimeString()}`; }
         // A "Ready" after we're already connected means the Arduino restarted
         // (usually a power dip), so it has forgotten the level.
-        if (line.startsWith("Ready") && arduinoReady) arduinoDebug.restarts++;
+        if (line.startsWith("Ready") && arduinoReady) {
+          arduinoDebug.restarts++;
+          lastSentAwake = -1;                              // resend the level right away,
+          sendAwakeToArduino(Number($("awake").value));    // so the servos jump back into place
+        }
         showArduinoDebug();
         if (line.startsWith("Ready")) markArduinoReady();
       }
@@ -455,10 +487,51 @@ async function readArduino(port) {
   } catch (err) {
     console.error(err);
   }
+  // The connection dropped (cable knocked, or a power dip reset the USB chip).
+  // Tidy up so the port can be opened again, then keep trying to reconnect.
+  try { serialWriter?.releaseLock(); } catch {}
   serialWriter = null;
   arduinoReady = false;
-  setArduinoStatus("Disconnected");
+  try { await port.close(); } catch {}
   $("connectArduino").disabled = false;
+  setArduinoStatus("Lost connection. Reconnecting…");
+  scheduleReconnect();
+}
+
+// Opens a port the user has already allowed and starts talking to it.
+let arduinoPort = null;
+async function openArduino(port) {
+  await port.open({ baudRate: 115200 });
+  arduinoPort = port;
+  serialWriter = port.writable.getWriter();
+  arduinoReady = false;
+  $("connectArduino").disabled = true;
+  setArduinoStatus("Starting…");
+  readArduino(port);
+  setTimeout(markArduinoReady, 4000); // in case "Ready" was missed
+}
+
+// Tries every 2 seconds to reopen the Arduino Chrome already has permission
+// for (no click needed), until it works.
+let reconnectTimer = null;
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (serialWriter) return;                      // already back
+    try {
+      const ports = await navigator.serial.getPorts();
+      const port = ports.find((p) => p === arduinoPort) ?? ports[0];
+      if (!port) throw new Error("no allowed port plugged in");
+      await openArduino(port);
+      arduinoDebug.reconnects = (arduinoDebug.reconnects || 0) + 1;
+    } catch (err) {
+      // "Already open" means the old connection never fully closed: close it and try again.
+      if (err.name === "InvalidStateError") { try { await arduinoPort?.close(); } catch {} }
+      setArduinoStatus("Lost connection. Reconnecting… (check the USB cable)");
+      scheduleReconnect();
+    }
+  }, 2000);
 }
 
 $("connectArduino").addEventListener("click", async () => {
@@ -468,16 +541,47 @@ $("connectArduino").addEventListener("click", async () => {
   }
   try {
     const port = await navigator.serial.requestPort();
-    await port.open({ baudRate: 115200 });
-    serialWriter = port.writable.getWriter();
-    arduinoReady = false;
-    $("connectArduino").disabled = true;
-    setArduinoStatus("Starting (light runs a quick test)…");
-    readArduino(port);
-    setTimeout(markArduinoReady, 8000); // in case "Ready" was missed
+    await openArduino(port);
   } catch (err) {
     console.error(err);
     setArduinoStatus(err.name === "NotFoundError" ? "No port picked" : "Couldn't connect. Close the Arduino Serial Monitor and try again.");
+  }
+});
+
+// If Chrome already has permission for exactly one Arduino (you connected it
+// before), connect to it automatically when the page opens.
+if ("serial" in navigator) {
+  navigator.serial.getPorts().then((ports) => {
+    if (ports.length === 1 && !serialWriter) {
+      openArduino(ports[0]).catch(() => setArduinoStatus("Not connected (port busy? click Connect)"));
+    }
+  });
+}
+
+// --- Keep the screen on while the detector runs ---
+// Asks the computer not to dim or sleep the screen. Chrome drops this when the
+// tab is hidden, so it's asked for again whenever the page is visible again.
+let wakeLock = null;
+async function keepScreenOn() {
+  if (!("wakeLock" in navigator) || wakeLock || document.visibilityState !== "visible") return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch (err) {
+    console.warn("Couldn't keep the screen on:", err);
+  }
+}
+document.addEventListener("visibilitychange", () => { if (cameras.length) keepScreenOn(); });
+
+// --- Demo keys: Space = fake a yawn, R = room back to awake ---
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.tagName === "SELECT" || (e.target.tagName === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox")) return;
+  if (e.code === "Space") {
+    e.preventDefault();                            // don't also click a focused button
+    recordYawn("manual (Space key)", null);
+  } else if (e.key === "r" || e.key === "R") {
+    awakeTarget = 100;                             // glides back up to fully awake
   }
 });
 
@@ -692,7 +796,9 @@ function updateAddButton() {
 // --- camera panel & lifecycle -------------------------------------------
 
 function qualitySize(quality) {
-  return quality === "1080" ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+  if (quality === "1080") return { width: 1920, height: 1080 };
+  if (quality === "480") return { width: 854, height: 480 };
+  return { width: 1280, height: 720 };
 }
 
 // Waits for a video element's actual size to change (fires once a camera has
@@ -717,6 +823,7 @@ function buildCameraPanel(id) {
       <span>Camera ${id}</span>
       <select class="camDevice"></select>
       <select class="camQualitySel">
+        <option value="480">480p (faster)</option>
         <option value="720" selected>720p (default)</option>
         <option value="1080">1080p</option>
       </select>
@@ -731,7 +838,7 @@ function buildCameraPanel(id) {
   const video = document.createElement("video");
   video.playsInline = true;
   video.muted = true;
-  el.appendChild(video);
+  el.querySelector(".stage").prepend(video);   // under the overlay canvas
 
   return {
     el,
@@ -959,6 +1066,7 @@ $("addCamera").addEventListener("click", async () => {
 $("start").addEventListener("click", async () => {
   $("start").disabled = true;
   ensureAudio();
+  keepScreenOn();
   try {
     $("loading").textContent = "Loading the trackers. The first time can take a few seconds.";
     await loadSharedModels();
@@ -1093,7 +1201,7 @@ function tryYawn(label, now, cam) {
 function recordYawn(label, cam) {
   total += 1;
   $("count").textContent = total;
-  sendArduino("Y"); // bubbles + a light pulse on the Arduino
+  sendArduino("Y"); // bubbles on the Arduino
   yawnRoom.postMessage({ type: "yawn", label });   // tell the overlay and the wall
   awakeTarget = clamp(awakeTarget - Number($("yawnStep").value), 0, 100);
   $("empty")?.remove();
@@ -1466,7 +1574,7 @@ function getTiles(vw, vh) {
 // full native resolution, and maps its results back into normal full-frame
 // coordinates. Returns the tile's index, or -1 if there's no tile landmarker.
 function scanPoseTile(cam, now, vw, vh) {
-  if (!poseTileLandmarker) { cam.lastScannedTile = null; return -1; }
+  if (!poseTileLandmarker || !$("scanFar").checked) { cam.lastScannedTile = null; return -1; }
   const tiles = getTiles(vw, vh);
   const i = cam.tileIndex;
   cam.tileIndex = (cam.tileIndex + 1) % tiles.length;
@@ -1583,6 +1691,63 @@ function trackBodies(cam, people, now, headBoxesAligned, vw, vh) {
   cam.lastProcessedAt = now;
 }
 
+// --- Only follow people close to the camera -------------------------------
+// How big a person looks, as a fraction of the picture's width: shoulder
+// width, or (if the shoulders are cut off) about 2.5x ear-to-ear, or 4x the
+// outer eye corners. Bigger = closer. 0 if none of those are visible.
+function personSize(points, vw, vh) {
+  const seen = (p) => (p.visibility ?? 1) >= 0.5;
+  const px = (a, b) => Math.hypot((a.x - b.x) * vw, (a.y - b.y) * vh) / vw;
+  if (seen(points[11]) && seen(points[12])) return px(points[11], points[12]);
+  if (seen(points[7]) && seen(points[8])) return 2.5 * px(points[7], points[8]);
+  if (seen(points[3]) && seen(points[6])) return 4 * px(points[3], points[6]);
+  return 0;
+}
+
+// Same idea for a face found by the face tracker: 2.5x the width across the
+// cheeks (landmarks 234 and 454) is roughly shoulder width.
+function faceSize(points, vw, vh) {
+  const a = points[234], b = points[454];
+  return 2.5 * Math.hypot((a.x - b.x) * vw, (a.y - b.y) * vh) / vw;
+}
+
+// Splits the people one camera sees into "followed" (big enough, closest
+// first, at most maxPeople) and "ignored" (everyone else).
+function pickClosePeople(people, vw, vh) {
+  const minSize = Number($("minPersonSize").value) / 100;
+  const maxPeople = Number($("maxPeople").value);
+  people.forEach((p) => { p.size = personSize(p.points, vw, vh); });
+  const big = people.filter((p) => p.size >= minSize).sort((a, b) => b.size - a.size);
+  const kept = big.slice(0, maxPeople);
+  return { kept, ignored: people.filter((p) => !kept.includes(p)) };
+}
+
+// Ignored people: a few faint grey dots so you can see who's being skipped,
+// plus their size, so you can tune the cutoff. Followed people get a size tag.
+function drawPersonSizes(cam, kept, ignored) {
+  const ctx = cam.ctx, w = cam.canvas.width, h = cam.canvas.height;
+  const unit = Math.max(1, w / 1280);
+  ctx.save();
+  ctx.font = `${Math.round(16 * unit)}px system-ui, sans-serif`;
+  const tag = (p, color) => {
+    const nose = p.points[0];
+    ctx.fillStyle = color;
+    ctx.fillText(`${Math.round(p.size * 100)}%`, (1 - nose.x) * w + 12 * unit, nose.y * h - 12 * unit);
+  };
+  ignored.forEach((p) => {
+    ctx.fillStyle = "rgba(160,160,160,0.6)";
+    [0, 11, 12, 15, 16, 23, 24].forEach((i) => {
+      const pt = p.points[i];
+      ctx.beginPath();
+      ctx.arc((1 - pt.x) * w, pt.y * h, 4 * unit, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    tag(p, "rgba(200,200,200,0.8)");
+  });
+  kept.forEach((p) => tag(p, "#ffffff"));
+  ctx.restore();
+}
+
 // Roughly where one person's head is, from the body tracker's face points
 // (0-10), so we can crop in on them before running face detection. Returns
 // pixel coordinates, or null if the pose tracker can't see any face points.
@@ -1651,6 +1816,22 @@ function drawTileOutline(cam, tile) {
   ctx.restore();
 }
 
+// Shows, under each camera, how long one detection pass takes and how many
+// times a second this camera gets checked. Updated about twice a second.
+function showCameraSpeed(cam, tickStart) {
+  const ms = performance.now() - tickStart;
+  cam.speedMs = cam.speedMs ? cam.speedMs * 0.9 + ms * 0.1 : ms;
+  cam.speedCount = (cam.speedCount || 0) + 1;
+  const t = performance.now();
+  cam.speedSince ??= t;
+  if (t - cam.speedSince < 500) return;
+  const perSec = (cam.speedCount * 1000) / (t - cam.speedSince);
+  cam.speedCount = 0;
+  cam.speedSince = t;
+  cam.speedEl ??= (() => { const e = document.createElement("div"); e.className = "label"; cam.sizeEl.after(e); return e; })();
+  cam.speedEl.textContent = `Detection: ${perSec.toFixed(1)} checks/s, ${Math.round(cam.speedMs)} ms each`;
+}
+
 // Picks the next camera (in rotation) that has a frame it hasn't processed
 // yet. With N cameras, each one gets processed roughly every Nth tick.
 function pickNextCameraWithFrame() {
@@ -1671,13 +1852,11 @@ function processCamera(cam, now) {
   cam.lastVideoTime = cam.video.currentTime;
   const vw = cam.video.videoWidth, vh = cam.video.videoHeight;
 
-  // Draw the picture first, so an error in detection below never leaves a
-  // black screen -- worst case, this camera just skips a tick.
-  cam.ctx.save();
-  cam.ctx.translate(cam.canvas.width, 0);
-  cam.ctx.scale(-1, 1);
-  cam.ctx.drawImage(cam.video, 0, 0, cam.canvas.width, cam.canvas.height);
-  cam.ctx.restore();
+  // The live video shows underneath on its own, so here we only wipe last
+  // tick's dots and boxes before drawing new ones.
+  cam.ctx.clearRect(0, 0, cam.canvas.width, cam.canvas.height);
+  const tickStart = performance.now();
+  cam.frameNo = (cam.frameNo || 0) + 1;
 
   try {
     // Pose runs first, both full-frame and one rotating section (for distant
@@ -1685,8 +1864,9 @@ function processCamera(cam, now) {
     // all reuse these results instead of detecting again.
     const poseResult = cam.poseLandmarker ? cam.poseLandmarker.detectForVideo(cam.video, now) : null;
     const scannedTile = scanPoseTile(cam, now, vw, vh);
-    const people = buildPeople(cam, poseResult, now, scannedTile);
+    const { kept: people, ignored } = pickClosePeople(buildPeople(cam, poseResult, now, scannedTile), vw, vh);
     cam.lastPeopleCount = people.length;
+    const ignoredBoxes = ignored.map((p) => headBox(p.points, vw, vh)).filter(Boolean);
 
     // Kept index-aligned with `people` so trackBodies can look up a person's
     // own head box by their index in that list.
@@ -1712,7 +1892,11 @@ function processCamera(cam, now) {
         return { points: mapped, categories: result.faceBlendshapes[0]?.categories ?? [] };
       }).filter(Boolean);
 
-      const fullResult = cam.faceLandmarker.detectForVideo(cam.video, now);
+      // The extra full-frame pass only catches people the body tracker missed,
+      // so it runs every 3rd frame here instead of every frame (saves time).
+      const fullResult = cam.frameNo % 3 === 0
+        ? cam.faceLandmarker.detectForVideo(cam.video, now)
+        : { faceLandmarks: [], faceBlendshapes: [] };
       const extraFaces = fullResult.faceLandmarks.map((points, i) => ({
         points,
         categories: fullResult.faceBlendshapes[i]?.categories ?? [],
@@ -1734,6 +1918,18 @@ function processCamera(cam, now) {
       }));
     }
 
+    // Only faces of people we're following: drop small (far) faces and faces
+    // inside an ignored person's head box, then keep the biggest few.
+    const minSize = Number($("minPersonSize").value) / 100;
+    faces = faces
+      .map((f) => ({ ...f, size: faceSize(f.points, vw, vh) }))
+      .filter((f) => f.size >= minSize && !ignoredBoxes.some((box) => {
+        const nx = f.points[1].x * vw, ny = f.points[1].y * vh;
+        return nx >= box.x && nx <= box.x + box.size && ny >= box.y && ny <= box.y + box.size;
+      }))
+      .sort((a, b) => b.size - a.size)
+      .slice(0, Number($("maxPeople").value));
+
     const used = new Set();
     let lead = null;
     faces.forEach(({ points, categories }) => {
@@ -1754,6 +1950,7 @@ function processCamera(cam, now) {
     });
     cam.lastLead = lead;
 
+    drawPersonSizes(cam, people, ignored);
     if (cam.poseLandmarker) {
       trackBodies(cam, people, now, headBoxesAligned, vw, vh);
     } else {
@@ -1769,6 +1966,7 @@ function processCamera(cam, now) {
       drawZoomBoxes(cam, tileBoxes, "#ffb347");
       if (cam.lastScannedTile) drawTileOutline(cam, cam.lastScannedTile);
     }
+    showCameraSpeed(cam, tickStart);
   } catch (err) {
     if (now - cam.lastErrorAt > 1000) {
       console.error(err);
