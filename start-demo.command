@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 
 # Only start the server if it isn't already running.
 if ! curl -s -o /dev/null --max-time 2 http://127.0.0.1:8000/; then
-  nohup python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &
+  nohup python3 serve_local.py --port 8000 >/dev/null 2>&1 &
   sleep 2
 fi
 

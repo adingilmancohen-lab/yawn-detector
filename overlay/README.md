@@ -112,8 +112,7 @@ Serve the team repo's folder (`python3 -m http.server 8000`), then in Chrome:
    **Connect light & bubbles** for the Arduino. Keep it in front on the laptop
    screen.
 2. `localhost:8000/overlay/` in a **new window**. Drag it onto the projector.
-3. Press **F** (full screen) on the overlay. The first time on a laptop and
-   screen, calibration starts by itself (otherwise press **K**). The hint at
+3. Press **F** (full screen) on the overlay. Press **K** to calibrate the projection. The hint at
    the top says which point to click next:
    - 1: the inner corner of one corner square (the corner nearest the plate's middle),
    - 2: the inner corner of the next corner square **along** the strips,

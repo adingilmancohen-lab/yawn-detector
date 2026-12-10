@@ -1,26 +1,21 @@
-// Yawn Detector room hardware (Arduino Uno): bubble machine relay
-// + two MG995 servos that bulge the surface as the room gets sleepier.
-// The detector page sends text lines over USB (115200 baud):
-//   A<n>,<n>  awake level, sent twice (e.g. A57,57): 100 = awake (flat), 0 = asleep (bulged).
-//             If the two numbers don't match, the message got garbled and is ignored.
-//   Y         a yawn: bubbles for 1 s
-// Extra command for testing in the Serial Monitor:
-//   B  bubbles only
+// Yawn Detector room hardware: two MG995 servos and the bubble machine relay.
+// USB serial (115200 baud):
+//   A<n>,<n>  awake level (0 = bulged, 100 = flat). Both copies must match.
+//   Y or B   run the bubble machine for one second.
 
-#include <PWMServo.h>   // drives the servos from a hardware timer, so they hold steady
+#include <Servo.h>
 
 #define RELAY_PIN        7
-#define RELAY_ACTIVE_LOW false  // this relay module switches ON when IN is HIGH
-#define BUBBLE_MS        1000   // how long bubbles run per yawn
-#define SERVO_A_PIN      9      // PWMServo only works on pins 9 and 10 on an Uno; the weaker servo is on 9
+#define RELAY_ACTIVE_LOW false
+#define BUBBLE_MS        1000
+#define SERVO_A_PIN      9      // the weaker servo is on 9
 #define SERVO_B_PIN      10
-#define FLAT_ANGLE       150    // fully awake = flat
+#define FLAT_ANGLE       160    // fully awake = flat
 #define NEUTRAL_ANGLE    90     // neutral = halfway between flat and bulged
 #define BULGED_ANGLE     20     // fully asleep = bulged
 #define LEAD_MS          150    // the weaker servo (pin 9) moves this long before the pin 10 one, so they don't bind
 
-PWMServo servoA, servoB;
-
+Servo servoA, servoB;
 float awake = 100, target = 100;
 unsigned long bubbleUntil = 0;
 char buf[16];
@@ -47,9 +42,11 @@ void handle(char *s) {
     if (a == b && a <= 100) target = a;
     return;                              // sent often; no echo
   }
-  if (s[1] != 0) return;                 // other commands are one letter
-  if (s[0] == 'Y' || s[0] == 'B') bubbleUntil = millis() + BUBBLE_MS;
-  Serial.print(F("ok: ")); Serial.println(s);
+  if ((s[0] == 'Y' || s[0] == 'B') && s[1] == 0) {
+    bubbleUntil = millis() + BUBBLE_MS;
+    Serial.print(F("ok: "));
+    Serial.println(s);
+  }
 }
 
 // Bulge follows sleepiness: awake 100 = flat, awake 0 = fully bulged.
@@ -90,7 +87,7 @@ void setup() {
   pinMode(RELAY_PIN, OUTPUT);
   setRelay(false);
   Serial.begin(115200);
-  Serial.println(F("Ready. Commands: A0-A100, Y, B"));
+  Serial.println(F("Ready. Send A<n>,<n> (0-100), Y, or B."));
 }
 
 void loop() {
@@ -102,9 +99,8 @@ void loop() {
 
   setRelay(millis() < bubbleUntil);
 
-  awake += (target - awake) * 0.05;               // glide to the new level (about 1 s)
+  awake += (target - awake) * 0.05;               // glide to the new level
   if (fabs(target - awake) < 0.05) awake = target;
   updateServos();
-
   delay(20);
 }
